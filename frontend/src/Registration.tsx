@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from "react-native";
+import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, ActivityIndicator, KeyboardAvoidingView } from "react-native";
 import { API_URL, ApiError, request } from "./api";
 import { submissionGuard } from "./submissionGuard";
+import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
 import { Eye, EyeOff, Info } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors as c, font as f } from "./theme";
@@ -299,9 +300,9 @@ export default function Registration({
   const index = STEPS.indexOf(step);
   const { title, subtitle } = titles[step];
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={styles.screen} behavior={keyboardAvoidBehavior}>
       <ScrollView
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScrollProps}
         keyboardDismissMode="on-drag"
         contentContainerStyle={[
           styles.page,

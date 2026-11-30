@@ -1,3 +1,4 @@
+import { WeeklyHours } from "./hours";
 import { levels } from "./theme";
 
 export type Report = {
@@ -29,8 +30,11 @@ export type Venue = {
   image: string;
   description: string;
   cover: number | null;
-  hours: string | null;
+  hours: WeeklyHours | null;
 };
+// Sample venues use the same hours every day.
+const everyDay = (open: string, close: string): WeeklyHours =>
+  Array.from({ length: 7 }, () => ({ open, close }));
 export const collegePark = { latitude: 38.9822, longitude: -76.9373 };
 // Illustrative data, not current conditions or verified business information.
 export const demoVenues: Venue[] = [
@@ -47,7 +51,7 @@ export const demoVenues: Venue[] = [
     description:
       "A neighborhood gathering place for a drink, a game, and good company.",
     cover: 0,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 2,
@@ -61,7 +65,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1550966871-3ed3cdb5ed0c?auto=format&fit=crop&w=1000&q=85",
     description: "Game-day energy downstairs. A livelier scene upstairs.",
     cover: 5,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 3,
@@ -75,7 +79,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1572116469696-31de0f17cc34?auto=format&fit=crop&w=1000&q=85",
     description: "A familiar spot for late nights and a little more energy.",
     cover: 10,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 4,
@@ -90,7 +94,7 @@ export const demoVenues: Venue[] = [
     description:
       "Something to sip, a board game to share, and space to settle in.",
     cover: 0,
-    hours: "Open until 11 pm",
+    hours: everyDay("11:00", "23:00"),
   },
   {
     id: 5,
@@ -104,7 +108,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1414235077428-338989a2e8c0?auto=format&fit=crop&w=1000&q=85",
     description: "A laid-back stop for dinner and a drink.",
     cover: 0,
-    hours: "Open until midnight",
+    hours: everyDay("11:30", "00:00"),
   },
 ];
 export function seedReports(now = Date.now()): Report[] {

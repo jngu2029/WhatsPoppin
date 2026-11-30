@@ -79,8 +79,14 @@ import {
   Flame,
   TrendingUp,
   TrendingDown,
+  Pencil,
+  Plus,
+  Building2,
 } from "lucide-react-native";
 import Svg, { Line, Circle, Text as SvgText } from "react-native-svg";
+import { keyboardAvoidBehavior, keyboardScrollProps } from "./src/keyboard";
+import { hoursLabel } from "./src/hours";
+import { VenueEditor } from "./src/VenueEditor";
 import { colors as c, font as f, levels } from "./src/theme";
 import {
   Venue,
@@ -121,6 +127,11 @@ type Store = {
   error: string;
   refreshing: boolean;
   account: Account | null;
+  // "Admin", "Staff", or null for a community member. Undefined until the server answers.
+  role: string | null | undefined;
+  // Staff and admins can add and edit venues. The server checks again on every save.
+  isStaff: boolean;
+  refreshRole: () => void;
   origin: typeof collegePark;
   radius: number;
   reportVenue: Venue | null;
@@ -192,6 +203,8 @@ type Routes = {
   }>;
   Venue: { id: number };
   Search: { savedOnly?: boolean } | undefined;
+  ManageVenues: undefined;
+  VenueEditor: { id?: number } | undefined;
 };
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
@@ -543,7 +556,13 @@ function Brand({
       ? "Search"
       : route?.name === "Venue"
         ? venues.find((v) => v.id === route.params?.id)?.name ?? "Venue"
-        : tabBar?.title ?? null;
+        : route?.name === "ManageVenues"
+          ? "Manage Venues"
+          : route?.name === "VenueEditor"
+            ? route.params?.id
+              ? "Edit Venue"
+              : "New Venue"
+            : tabBar?.title ?? null;
   return (
     <View style={[s.brandOuter, { paddingTop: top }]}>
       {/* Equal-width sides keep the text centered, lined up with page titles. */}
@@ -1276,9 +1295,10 @@ function SearchScreen({ route }: { route: { params?: Routes["Search"] } }): Reac
       (a, b) => distanceMiles(a, store.origin) - distanceMiles(b, store.origin),
     );
   return (
-    <View style={s.screen}>
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
       <ScrollView
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScrollProps}
+        keyboardDismissMode="on-drag"
         contentContainerStyle={s.page}
       >
         <VenueSearchBar
@@ -1304,7 +1324,7 @@ function SearchScreen({ route }: { route: { params?: Routes["Search"] } }): Reac
           />
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 // Everything is drawn inside one SVG sized to the real width, so labels sit exactly
@@ -1421,8 +1441,102 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
     </View>
   );
 }
+// Staff and admins: add a venue, or find one to edit.
+function ManageVenuesScreen(): React.JSX.Element {
+  const store = useStore();
+  const nav = useNavigation<any>();
+  const [query, setQuery] = useState("");
+  if (!store.isStaff)
+    return (
+      <View style={s.screen}>
+        <Empty
+          icon={Building2}
+          title="Staff only"
+          detail="Sign in with a staff or admin account to add and edit venues."
+        />
+      </View>
+    );
+  const results = store.venues.filter((v) => matchesVenue(v, query));
+  return (
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
+      <ScrollView
+        {...keyboardScrollProps}
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={[s.page, { maxWidth: 760 }]}
+      >
+        <Button icon={Plus} onPress={() => nav.navigate("VenueEditor")}>
+          Add a venue
+        </Button>
+        <View style={{ marginTop: 24 }}>
+          <VenueSearchBar query={query} setQuery={setQuery} label="Search venues to edit" />
+        </View>
+        <Copy style={[s.sectionTitle, { marginTop: 20 }]}>
+          {query
+            ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
+            : `All venues · ${store.venues.length}`}
+        </Copy>
+        {results.map((v) => (
+          <Pressable
+            key={v.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${v.name}`}
+            onPress={() => nav.navigate("VenueEditor", { id: v.id })}
+            style={({ pressed }) => [s.manageRow, pressed && s.pressed]}
+          >
+            <View style={{ flex: 1 }}>
+              <Copy style={s.factValue}>{v.name}</Copy>
+              <Copy style={s.small}>
+                {v.address}, {v.city}
+              </Copy>
+            </View>
+            <Pencil size={18} color={c.accent} />
+          </Pressable>
+        ))}
+        {!results.length && (
+          <Empty
+            icon={Search}
+            title="No matching venues"
+            detail="Try another name or street, or add it as a new venue."
+          />
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+function VenueEditorScreen({ route }: { route: { params?: Routes["VenueEditor"] } }): React.JSX.Element {
+  const store = useStore();
+  const nav = useNavigation<any>();
+  const id = route.params?.id;
+  if (!store.isStaff || !store.account)
+    return (
+      <View style={s.screen}>
+        <Empty
+          icon={Building2}
+          title="Staff only"
+          detail="Sign in with a staff or admin account to add and edit venues."
+        />
+      </View>
+    );
+  return (
+    <VenueEditor
+      key={id ?? "new"}
+      id={id}
+      token={store.account.token}
+      onSaved={async (venueId, created) => {
+        // Reload first so the venue page has the new details (or the new venue) to show.
+        await store.refresh();
+        store.toast(created ? "Venue added" : "Changes saved");
+        // A new venue opens its page; an edit goes back to where it was opened from.
+        if (created) nav.replace("Venue", { id: venueId });
+        else if (nav.canGoBack()) nav.goBack();
+        else nav.replace("Venue", { id: venueId });
+      }}
+    />
+  );
+}
 function VenueDetail({ route }: any): React.JSX.Element {
   const store = useStore();
+  const nav = useNavigation<any>();
   const venue = store.venues.find((v) => v.id === route.params.id);
   const { width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
@@ -1485,7 +1599,19 @@ function VenueDetail({ route }: any): React.JSX.Element {
               </View>
               <SavedMark saved={saved} />
             </View>
-            <SaveVenueButton venueId={venue.id} />
+            <View style={s.venueActions}>
+              <SaveVenueButton venueId={venue.id} />
+              {store.isStaff && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => nav.navigate("VenueEditor", { id: venue.id })}
+                  style={({ pressed }) => [s.editVenueButton, pressed && s.pressed]}
+                >
+                  <Pencil size={16} color={c.accent} strokeWidth={1.8} />
+                  <Copy style={s.editVenueText}>Edit venue</Copy>
+                </Pressable>
+              )}
+            </View>
             <View style={s.detailCrowd}>
               <View>
                 <Crowd venueId={venue.id} large />
@@ -1574,7 +1700,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
               <View style={[s.contextLine, { marginTop: 16 }]}>
                 <Clock3 color={c.accent} size={20} />
                 <Copy style={s.factValue}>
-                  {venue.hours ?? "Hours not listed"}
+                  {hoursLabel(venue.hours)}
                 </Copy>
               </View>
               <View style={s.miniMap}>
@@ -1670,24 +1796,12 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const [about, setAbout] = useState(false);
   const auth = route.params?.auth;
   const token = store.account?.token;
-  const [accountRole, setAccountRole] = useState<{ token: string; label: string | null } | null>(null);
+  // Ask again each visit, so a role changed in the Django admin shows up.
+  const { refreshRole } = store;
   useFocusEffect(
     useCallback(() => {
-      setAccountRole(null);
-      if (!API_URL || !token) return;
-
-      let active = true;
-      void request("/auth/role/", {}, token)
-        .then(({ role }) => {
-          if (active) setAccountRole({ token, label: role });
-        })
-        .catch(() => {
-          // Leave the label hidden when the server cannot confirm the role.
-        });
-      return () => {
-        active = false;
-      };
-    }, [token]),
+      refreshRole();
+    }, [refreshRole]),
   );
   const [history, setHistory] = useState<Report[] | null>(null);
   const [totalReports, setTotalReports] = useState<number | null>(null);
@@ -1754,9 +1868,10 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const recentReports = history?.slice(0, Math.min(visibleReportCount, historyLimit)) ?? [];
   const nextReportCount = Math.min(10, historyLimit - recentReports.length);
   return (
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
     <ScrollView
       {...profileScroll.scrollProps}
-      keyboardShouldPersistTaps="handled"
+      {...keyboardScrollProps}
       style={s.screen}
       contentContainerStyle={[s.page, { maxWidth: 760 }]}
     >
@@ -1769,9 +1884,9 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
             <Copy accessibilityRole="header" style={s.profileName}>
               {store.account.first_name || store.account.username}
             </Copy>
-            {accountRole && accountRole.token === token && (
+            {store.role !== undefined && (
               <Copy style={[s.meta, { textAlign: "center" }]}>
-                {accountRole.label ?? "Community Member"}
+                {store.role ?? "Community Member"}
               </Copy>
             )}
           </View>
@@ -1923,6 +2038,20 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
           )}
         </View>
       )}
+      {store.isStaff && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => nav.navigate("ManageVenues")}
+          style={({ pressed }) => [s.manageRow, pressed && s.pressed]}
+        >
+          <Building2 size={20} color={c.accent} />
+          <View style={{ flex: 1 }}>
+            <Copy style={s.factValue}>Manage venues</Copy>
+            <Copy style={s.small}>Add a venue or edit one</Copy>
+          </View>
+          <ChevronRight size={18} color={c.muted} />
+        </Pressable>
+      )}
       <View style={!store.account && s.guestFooter}>
       <Pressable
         accessibilityRole="button"
@@ -1967,6 +2096,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
         WhatsPoppin · College Park
       </Copy>}
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 function Sheet({
@@ -1989,10 +2119,7 @@ function Sheet({
       animationType={reducedMotion ? "none" : "fade"}
       onRequestClose={onClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={s.modalRoot}
-      >
+      <KeyboardAvoidingView behavior="padding" style={s.modalRoot}>
         <Pressable
           accessibilityLabel="Close dialog"
           accessibilityRole="button"
@@ -2346,6 +2473,8 @@ function AppContent(): React.JSX.Element {
   const [saved, setSaved] = useState<number[]>([]);
   const [ready, setReady] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
+  // Tied to the token it was fetched for, so a different account never sees the last one's role.
+  const [role, setRole] = useState<{ token: string; label: string | null } | null>(null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [origin, setOrigin] = useState(collegePark);
@@ -2574,6 +2703,19 @@ function AppContent(): React.JSX.Element {
     ]);
     toast("Signed in");
   };
+  const token = account?.token;
+  const refreshRole = useCallback(() => {
+    if (!API_URL || !token) return;
+    void request("/auth/role/", {}, token)
+      .then(({ role: label }) => setRole({ token, label: label ?? null }))
+      .catch(() => {
+        // Keep what we had; the server checks the role again on every save anyway.
+      });
+  }, [token]);
+  useEffect(() => {
+    refreshRole();
+  }, [refreshRole]);
+  const currentRole = role && role.token === token ? role.label : undefined;
   const signOut = async () => {
     try {
       await request("/auth/sign-out/", { method: "POST" }, account?.token);
@@ -2599,6 +2741,9 @@ function AppContent(): React.JSX.Element {
     error,
     refreshing,
     account,
+    role: currentRole,
+    isStaff: !!API_URL && (currentRole === "Admin" || currentRole === "Staff"),
+    refreshRole,
     origin,
     radius,
     reportVenue,
@@ -2652,6 +2797,11 @@ function AppContent(): React.JSX.Element {
                 },
                 Venue: { path: "venue/:id", parse: { id: Number } },
                 Search: "search",
+                ManageVenues: "manage-venues",
+                VenueEditor: {
+                  path: "edit-venue/:id?",
+                  parse: { id: Number },
+                },
               },
             },
             getStateFromPath: undefined,
@@ -2667,6 +2817,8 @@ function AppContent(): React.JSX.Element {
             <Stack.Screen name="Main" component={MainTabs} />
             <Stack.Screen name="Venue" component={VenueDetail} />
             <Stack.Screen name="Search" component={SearchScreen} />
+            <Stack.Screen name="ManageVenues" component={ManageVenuesScreen} />
+            <Stack.Screen name="VenueEditor" component={VenueEditorScreen} />
           </Stack.Navigator>
         </NavigationContainer>
       </View>
@@ -3209,7 +3361,31 @@ const s = StyleSheet.create({
     minHeight: 44,
     paddingHorizontal: 16,
     borderRadius: 8,
-    marginBottom: 24,
+  },
+  venueActions: { gap: 10, marginBottom: 24 },
+  editVenueButton: {
+    alignSelf: "flex-start",
+    width: 240,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: c.accent,
+    backgroundColor: c.white,
+  },
+  editVenueText: { color: c.accent, fontFamily: f.bold, fontSize: 14 },
+  manageRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 64,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
   },
   saveVenueText: { color: c.white, fontFamily: f.bold, fontSize: 14 },
   detailTitle: {

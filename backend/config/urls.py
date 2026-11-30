@@ -2,7 +2,7 @@
 
 from django.contrib import admin
 from django.urls import path
-from venues.views import VenueList
+from venues.views import VenueDetail, VenueList
 from reports.views import ReportCreate, MyReports
 from favorites.views import FavoriteList, FavoriteDetail
 from users.views import AccountRole, SignIn, SignOut, Register
@@ -18,6 +18,7 @@ urlpatterns = signup_steps + [
     path("api/auth/register/", Register.as_view()),
     path("admin/", admin.site.urls),
     path("api/venues/", VenueList.as_view()),
+    path("api/venues/<int:pk>/", VenueDetail.as_view()),
     path("api/reports/", ReportCreate.as_view()),
     path("api/reports/mine/", MyReports.as_view()),
     path("api/favorites/", FavoriteList.as_view()),
