@@ -76,6 +76,9 @@ import {
   UserRound,
   Users,
   X,
+  Flame,
+  TrendingUp,
+  TrendingDown,
 } from "lucide-react-native";
 import Svg, { Line, Circle, Text as SvgText } from "react-native-svg";
 import { colors as c, font as f, levels } from "./src/theme";
@@ -90,6 +93,10 @@ import {
   crowdTrendBuckets,
   crowdTrendLabel,
   crowdTrendRange,
+  crowdPositionLevel,
+  currentCrowdPosition,
+  crowdNow,
+  crowdDirection,
   distanceMiles,
   ageLabel,
   signInIdentifierError,
@@ -184,7 +191,7 @@ type Routes = {
     Profile: { auth?: "signIn" | "register" } | undefined;
   }>;
   Venue: { id: number };
-  Search: undefined;
+  Search: { savedOnly?: boolean } | undefined;
 };
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
@@ -286,24 +293,26 @@ function Button({
 function Crowd({
   venueId,
   large = false,
+  alignLeft = false,
 }: {
   venueId: number;
   large?: boolean;
+  // Lists line the label and meter up on the right; cards and the venue page on the left.
+  alignLeft?: boolean;
 }): React.JSX.Element {
   const { reports, crowd } = useStore();
   const now = Date.now();
-  const summary = crowdSummary(venueId, reports, now, crowd[venueId]);
-  const trend = summary.stale ? null : crowdTrendRange(venueId, reports, now);
-  const low = trend?.low ?? summary.level;
-  const high = trend?.high ?? summary.level;
-  const filledSegments =
-    summary.stale || low === null || high === null ? 0 : 1 + (low + high) / 2;
+  // Same level on every screen: the newest dot on the venue's trend graph.
+  const shown = crowdNow(venueId, reports, now, crowd[venueId]);
+  const summary = shown.summary;
+  const high = shown.high;
+  const filledSegments = shown.bars;
   const darkness = Math.max(0, (filledSegments - 1) / (levels.length - 1));
   const meterColor = `hsl(140, 70%, ${52 - 32 * darkness}%)`;
-  const color = summary.stale || high === null ? c.muted : levels[high].color;
-  const label = summary.stale ? "Needs update" : trend?.label ?? levels[summary.level ?? 0].name;
+  const color = shown.stale || high === null ? c.muted : levels[high].color;
+  const label = shown.label;
   return (
-    <View style={[s.crowd, large && { alignItems: "flex-start" }]}>
+    <View style={[s.crowd, (large || alignLeft) && { alignItems: "flex-start" }]}>
       <Copy
         style={[
           s.crowdName,
@@ -421,23 +430,37 @@ function VenueRow({
   venue,
   compact = false,
   canSave = false,
+  checkIn = false,
 }: {
   venue: Venue;
   compact?: boolean;
   // Only the Nearby list lets people save or unsave from the bookmark icon.
   // Elsewhere it just shows whether the venue is saved.
   canSave?: boolean;
+  // Saved list: show whether the crowd is growing, and fade spots with no recent reports.
+  checkIn?: boolean;
 }): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
   const { width } = useAppDimensions();
-  const summary = crowdSummary(venue.id, store.reports, Date.now(), store.crowd[venue.id]);
+  const now = Date.now();
+  const shown = crowdNow(venue.id, store.reports, now, store.crowd[venue.id]);
+  const summary = shown.summary;
   const distance = distanceMiles(venue, store.origin);
+  const direction = checkIn && !shown.stale ? crowdDirection(venue.id, store.reports, now) : null;
   return (
-    <View style={[s.venueRow, compact && { paddingVertical: 12 }]}>
+    <View
+      style={[
+        s.venueRow,
+        compact && { paddingVertical: 12 },
+        checkIn && shown.stale && { opacity: 0.55 },
+      ]}
+    >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`View ${venue.name}, ${summary.stale ? "needs update" : crowdTrendLabel(venue.id, store.reports) ?? levels[summary.level!].name}`}
+        accessibilityLabel={`View ${venue.name}, ${shown.stale ? "needs update" : shown.label}${
+          direction === "up" ? ", getting busier" : direction === "down" ? ", calming down" : ""
+        }`}
         onPress={() => nav.navigate("Venue", { id: venue.id })}
         style={({ pressed }) => [s.rowMain, pressed && { opacity: 0.7 }]}
       >
@@ -459,6 +482,21 @@ function VenueRow({
               </>
             )}
           </View>
+          {direction && (
+            <View style={s.direction}>
+              {direction === "up" ? (
+                <TrendingUp size={14} color={c.packed} strokeWidth={2} />
+              ) : (
+                <TrendingDown size={14} color={c.quiet} strokeWidth={2} />
+              )}
+              <Copy style={[s.directionText, { color: direction === "up" ? c.packed : c.quiet }]}>
+                {direction === "up" ? "Getting busier" : "Calming down"}
+              </Copy>
+            </View>
+          )}
+          {checkIn && shown.stale && (
+            <Copy style={s.small}>No reports in the last 30 min</Copy>
+          )}
         </View>
       </Pressable>
       <View style={s.rowTrailing}>
@@ -609,40 +647,96 @@ function BottomBar({
   );
 }
 function Nearby(): React.JSX.Element {
+  return <VenueDiscovery />;
+}
+
+function Saved(): React.JSX.Element {
+  return <VenueDiscovery savedOnly />;
+}
+
+function VenueDiscovery({ savedOnly = false }: { savedOnly?: boolean }): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
   const { width, height } = useAppDimensions();
   const compact = height < 500;
   const desktop = width >= 1000;
   const [mode, setMode] = useState("List");
-  const [filter, setFilter] = useState<number | null>(null);
+  const [selectedLevels, setSelectedLevels] = useState<number[]>([]);
+  const allCrowds = selectedLevels.length === 0;
   const sortOptions = { distance: "Nearest", quietest: "Quietest", crowded: "Most crowded" };
-  const [sort, setSort] = useState<keyof typeof sortOptions>("distance");
+  // Nearby helps pick a place (closest first); Saved checks on your spots (busiest first).
+  const [sort, setSort] = useState<keyof typeof sortOptions>(savedOnly ? "crowded" : "distance");
   const [sortOpen, setSortOpen] = useState(false);
+  // Saved only: an optional distance limit (null = any distance) and its filter sheet.
+  const [maxDistance, setMaxDistance] = useState<number | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilters = selectedLevels.length + (maxDistance === null ? 0 : 1);
+  const clearFilters = () => {
+    setSelectedLevels([]);
+    setMaxDistance(null);
+  };
   const showSort = desktop || mode === "List";
+  const title = savedOnly ? "Saved Spots" : "Nearby Tonight";
+  const sourceVenues = savedOnly
+    ? store.venues.filter((venue) => store.saved.includes(venue.id))
+    : store.venues;
   const now = Date.now();
-  const venues = store.venues
-    .map((venue) => {
-      const distance = distanceMiles(venue, store.origin);
-      const summary = crowdSummary(venue.id, store.reports, now, store.crowd[venue.id]);
-      return { venue, distance, level: summary.stale ? null : summary.level };
-    })
-    .filter(({ distance, level }) =>
-      distance <= store.radius && (filter === null || filter === level),
-    )
+  const rated = sourceVenues.map((venue) => {
+    const shown = crowdNow(venue.id, store.reports, now, store.crowd[venue.id]);
+    return {
+      venue,
+      distance: distanceMiles(venue, store.origin),
+      // A finer number than the level, so "Busy–Packed" sorts above "Busy".
+      level: shown.value,
+      range: shown.low === null || shown.high === null ? null : { low: shown.low, high: shown.high },
+    };
+  });
+  // Nearby keeps to the search radius. Saved shows every bookmark unless the
+  // person picks a distance in Filters, so saved spots never vanish when they travel.
+  const passes = (
+    { distance, level, range }: (typeof rated)[number],
+    crowdLevels: number[],
+    distanceLimit: number | null,
+  ) =>
+    (savedOnly
+      ? distanceLimit === null || distance <= distanceLimit
+      : distance <= store.radius) &&
+    (crowdLevels.length === 0 ||
+      (level !== null &&
+        crowdLevels.some(
+          (selected) => selected >= (range?.low ?? level) && selected <= (range?.high ?? level),
+        )));
+  const countMatching = (crowdLevels: number[], distanceLimit: number | null) =>
+    rated.filter((v) => passes(v, crowdLevels, distanceLimit)).length;
+  const venues = rated
+    .filter((v) => passes(v, selectedLevels, maxDistance))
     .sort((a, b) => {
+      // On Saved, spots with no recent reports always go last.
+      if (savedOnly && (a.level === null) !== (b.level === null)) return a.level === null ? 1 : -1;
       if (sort === "distance" || a.level === b.level) return a.distance - b.distance;
       if (a.level === null) return 1;
       if (b.level === null) return -1;
       return sort === "crowded" ? b.level - a.level : a.level - b.level;
     })
     .map(({ venue }) => venue);
-  const { scrollProps, onTitleLayout } = useScrollTitle("Nearby Tonight");
+  // Nearby: the busiest spots in the current results (Busy or more), up to five.
+  const popping = savedOnly
+    ? []
+    : rated
+        .filter((v) => passes(v, selectedLevels, maxDistance) && v.level !== null && v.level >= 1.75)
+        .sort((a, b) => b.level! - a.level! || a.distance - b.distance)
+        .slice(0, 5)
+        .map(({ venue }) => venue);
+  const { scrollProps, onTitleLayout } = useScrollTitle(title);
   return (
     <ScrollView
       {...scrollProps}
       style={s.screen}
-      contentContainerStyle={[s.page, compact && { paddingTop: 8 }]}
+      contentContainerStyle={[
+        s.page,
+        compact && { paddingTop: 8 },
+        !desktop && mode === "List" && { paddingBottom: 16 },
+      ]}
       refreshControl={
         <RefreshControl
           refreshing={store.refreshing}
@@ -657,55 +751,39 @@ function Nearby(): React.JSX.Element {
             accessibilityRole="header"
             style={[s.title, compact && { fontSize: 22, lineHeight: 30 }]}
           >
-            Nearby Tonight
+            {title}
+            {savedOnly && sourceVenues.length > 0 && (
+              // Plain Text so it keeps the title's size; Copy would reset it.
+              <Text style={{ color: c.muted, fontFamily: f.semibold }}>
+                {` · ${sourceVenues.length}`}
+              </Text>
+            )}
           </Copy>
         </View>
       </View>
       {!compact && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => nav.navigate("Search")}
+          onPress={() => nav.navigate("Search", savedOnly ? { savedOnly: true } : undefined)}
           style={({ pressed }) => [s.searchBar, pressed && s.pressed]}
         >
           <Search size={19} color={c.muted} strokeWidth={1.7} />
           <Copy style={s.searchPlaceholder} numberOfLines={1}>
-            Search bars and neighborhoods
+            Bar, neighborhood, or street
           </Copy>
         </Pressable>
       )}
-      <View style={[s.controls, compact && { marginBottom: 8 }]}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.filters}
-        >
-          {[
-            { name: "All crowds", value: null },
-            ...levels.map((l, value) => ({ name: l.name, value })),
-          ].map((item) => (
-            <Pressable
-              key={item.name}
-              accessibilityRole="button"
-              accessibilityState={{ selected: filter === item.value }}
-              onPress={() => setFilter(item.value)}
-              style={({ pressed }) => [
-                s.filter,
-                filter === item.value && s.filterSelected,
-                pressed && { opacity: 0.75 },
-              ]}
-            >
-              <Copy
-                style={[
-                  s.filterText,
-                  filter === item.value && { color: c.white },
-                ]}
-              >
-                {item.name}
-              </Copy>
-            </Pressable>
-          ))}
-        </ScrollView>
-      </View>
+      {!savedOnly && (
+        <View style={[s.controls, compact && { marginBottom: 8 }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={s.filters}
+          >
+            <CrowdChips selected={selectedLevels} setSelected={setSelectedLevels} />
+          </ScrollView>
+        </View>
+      )}
       {store.error ? (
         <View style={s.errorBanner}>
           <Info color={c.packed} size={18} />
@@ -721,7 +799,32 @@ function Nearby(): React.JSX.Element {
         </View>
       ) : null}
       <View style={[s.resultsHeader, s.nearbyControls]}>
-        <View style={s.locationBlock}>
+        <View style={[s.locationBlock, savedOnly && s.savedControls]}>
+          {savedOnly ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                activeFilters ? `Filters, ${activeFilters} on` : "Filters"
+              }
+              onPress={() => {
+                setFiltersOpen(true);
+                setSortOpen(false);
+              }}
+              style={({ pressed }) => [
+                s.filter,
+                activeFilters > 0 && { borderColor: c.accent },
+                pressed && s.pressed,
+              ]}
+            >
+              <Settings2 size={17} color={c.accent} />
+              <Copy style={s.filterText}>Filters</Copy>
+              {activeFilters > 0 && (
+                <View style={s.filterCount}>
+                  <Copy style={s.filterCountText}>{activeFilters}</Copy>
+                </View>
+              )}
+            </Pressable>
+          ) : (
           <View style={s.locationControls}>
           <Pressable
             accessibilityRole="button"
@@ -745,13 +848,14 @@ function Nearby(): React.JSX.Element {
               {({ pressed }) => <Settings2 size={20} color={pressed ? c.ink : c.muted} />}
             </Pressable>
           </View>
+          )}
           {showSort && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Sort venues: ${sortOptions[sort]}`}
               accessibilityState={{ expanded: sortOpen }}
               onPress={() => setSortOpen((open) => !open)}
-              style={s.sortButton}
+              style={[s.sortButton, savedOnly && { marginTop: 0, alignSelf: "center" }]}
             >
               <Copy style={s.small}>{sortOptions[sort]}</Copy>
               <ChevronDown size={14} color={c.muted} />
@@ -821,43 +925,47 @@ function Nearby(): React.JSX.Element {
         >
           {(desktop || mode === "List") && (
             <View style={s.listColumn}>
+              {popping.length > 0 && <PoppingNow venues={popping} />}
               {venues.length ? (
-                venues.map((v) => <VenueRow key={v.id} venue={v} canSave />)
+                venues.map((v) =>
+                  savedOnly ? (
+                    <VenueRow key={v.id} venue={v} checkIn />
+                  ) : (
+                    <VenueRow key={v.id} venue={v} canSave />
+                  ),
+                )
+              ) : savedOnly && sourceVenues.length === 0 ? (
+                <Empty
+                  icon={Bookmark}
+                  title="Keep a few good spots close"
+                  detail="Tap the bookmark on a venue to save it here."
+                  action="Explore nearby"
+                  onPress={() => nav.navigate("Nearby")}
+                />
+              ) : savedOnly ? (
+                <Empty
+                  icon={Settings2}
+                  title="No saved spots match"
+                  detail="None of your saved spots fit these filters."
+                  action="Clear filters"
+                  onPress={clearFilters}
+                />
               ) : (
                 <Empty
                   icon={Search}
                   title="No spots here yet"
                   detail={
-                    filter !== null
+                    !allCrowds
                       ? "Try another crowd level or widen your search area."
                       : "Widen your search area to see more venues."
                   }
                   action="Reset filters"
                   onPress={() => {
-                    setFilter(null);
+                    setSelectedLevels([]);
                     store.setRadius(5);
                   }}
                 />
               )}
-              <View style={s.reportPrompt}>
-                <View style={s.promptIcon}>
-                  <Users size={22} color={c.accent} strokeWidth={1.7} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Copy style={s.promptTitle}>Out right now?</Copy>
-                  <Copy style={s.small}>
-                    A quick report helps the next person.
-                  </Copy>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => store.openReport()}
-                  style={s.promptAction}
-                >
-                  <Copy style={s.link}>Report</Copy>
-                  <ArrowUpRight size={17} color={c.accent} />
-                </Pressable>
-              </View>
             </View>
           )}
           {(desktop || mode === "Map") && (
@@ -878,9 +986,11 @@ function Nearby(): React.JSX.Element {
                 <View pointerEvents="none" style={s.mapLabel}>
                   <MapPin size={14} color={c.accent} />
                   <Copy style={s.mapLabelText}>
-                    {store.origin === collegePark
-                      ? "College Park"
-                      : "Your search area"}
+                    {savedOnly
+                      ? "Your saved spots"
+                      : store.origin === collegePark
+                        ? "College Park"
+                        : "Your search area"}
                   </Copy>
                 </View>
               </View>
@@ -901,7 +1011,187 @@ function Nearby(): React.JSX.Element {
           )}
         </View>
       )}
+      {savedOnly && (
+        <SavedFilters
+          visible={filtersOpen}
+          onClose={() => setFiltersOpen(false)}
+          crowdLevels={selectedLevels}
+          distanceLimit={maxDistance}
+          countMatching={countMatching}
+          apply={(crowdLevels, distanceLimit) => {
+            setSelectedLevels(crowdLevels);
+            setMaxDistance(distanceLimit);
+            setFiltersOpen(false);
+          }}
+        />
+      )}
     </ScrollView>
+  );
+}
+// A filled pink flame with a brighter yellow-orange core.
+function FlameMark(): React.JSX.Element {
+  return (
+    <View style={s.flame} accessible={false}>
+      <Flame size={20} color={c.cta} fill={c.cta} strokeWidth={1.6} />
+      <View style={s.flameCore}>
+        <Flame size={10} color={c.flameCore} fill={c.flameCore} strokeWidth={1} />
+      </View>
+    </View>
+  );
+}
+// Nearby only: a sideways row of the busiest spots, above the full list.
+function PoppingNow({ venues }: { venues: Venue[] }): React.JSX.Element {
+  const nav = useNavigation<any>();
+  const { reports, crowd } = useStore();
+  return (
+    <View style={s.popping}>
+      <View style={s.poppingHeading}>
+        <FlameMark />
+        <Copy accessibilityRole="header" style={s.sectionTitle}>
+          Poppin right now
+        </Copy>
+      </View>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: 12, paddingRight: 4 }}
+      >
+        {venues.map((venue) => {
+          const shown = crowdNow(venue.id, reports, Date.now(), crowd[venue.id]);
+          return (
+            <Pressable
+              key={venue.id}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${venue.name}, ${shown.label}`}
+              onPress={() => nav.navigate("Venue", { id: venue.id })}
+              style={({ pressed }) => [s.poppingCard, pressed && { opacity: 0.75 }]}
+            >
+              <VenuePhoto venue={venue} style={s.poppingPhoto} />
+              <View style={{ padding: 10, gap: 4 }}>
+                <Copy style={s.poppingName} numberOfLines={1}>
+                  {venue.name}
+                </Copy>
+                <Crowd venueId={venue.id} alignLeft />
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+// "All crowds" plus one chip per level. Levels add up; "All crowds" clears them.
+function CrowdChips({
+  selected,
+  setSelected,
+}: {
+  selected: number[];
+  setSelected: (levels: number[]) => void;
+}): React.JSX.Element {
+  return (
+    <>
+      {[
+        { name: "All crowds", value: null },
+        ...levels.map((l, value) => ({ name: l.name, value })),
+      ].map(({ name, value }) => {
+        const on = value === null ? selected.length === 0 : selected.includes(value);
+        return (
+          <Pressable
+            key={name}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            onPress={() =>
+              setSelected(
+                value === null
+                  ? []
+                  : selected.includes(value)
+                    ? selected.filter((level) => level !== value)
+                    : [...selected, value],
+              )
+            }
+            style={({ pressed }) => [
+              s.filter,
+              on && s.filterSelected,
+              pressed && { opacity: 0.75 },
+            ]}
+          >
+            <Copy style={[s.filterText, on && { color: c.white }]}>{name}</Copy>
+            {on && value !== null && <Check size={14} color={c.white} />}
+          </Pressable>
+        );
+      })}
+    </>
+  );
+}
+// Saved's crowd and distance filters. Choices are a draft until "Show" is tapped.
+function SavedFilters({
+  visible,
+  onClose,
+  crowdLevels,
+  distanceLimit,
+  countMatching,
+  apply,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  crowdLevels: number[];
+  distanceLimit: number | null;
+  countMatching: (crowdLevels: number[], distanceLimit: number | null) => number;
+  apply: (crowdLevels: number[], distanceLimit: number | null) => void;
+}): React.JSX.Element {
+  const [draftLevels, setDraftLevels] = useState(crowdLevels);
+  const [draftDistance, setDraftDistance] = useState(distanceLimit);
+  useEffect(() => {
+    if (!visible) return;
+    setDraftLevels(crowdLevels);
+    setDraftDistance(distanceLimit);
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  const count = countMatching(draftLevels, draftDistance);
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Filter saved spots">
+      <Copy style={[s.sectionTitle, { marginBottom: 12 }]}>Crowd</Copy>
+      <View style={[s.filters, { flexDirection: "row", flexWrap: "wrap", marginBottom: 28 }]}>
+        <CrowdChips selected={draftLevels} setSelected={setDraftLevels} />
+      </View>
+      <Copy style={[s.sectionTitle, { marginBottom: 12 }]}>Distance</Copy>
+      <View style={s.waitOptions}>
+        {[null, 1, 2, 5, 10].map((miles) => (
+          <Pressable
+            key={String(miles)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: draftDistance === miles }}
+            onPress={() => setDraftDistance(miles)}
+            style={[
+              s.waitOption,
+              { flexGrow: 1 },
+              draftDistance === miles && {
+                borderColor: c.accent,
+                backgroundColor: c.accentLight,
+              },
+            ]}
+          >
+            <Copy style={[s.factValue, { textAlign: "center" }]}>
+              {miles === null ? "Any" : `${miles} mi`}
+            </Copy>
+          </Pressable>
+        ))}
+      </View>
+      <View style={{ gap: 12 }}>
+        <Button onPress={() => apply(draftLevels, draftDistance)}>
+          {count === 1 ? "Show 1 spot" : `Show ${count} spots`}
+        </Button>
+        <Button
+          outline
+          disabled={draftLevels.length === 0 && draftDistance === null}
+          onPress={() => {
+            setDraftLevels([]);
+            setDraftDistance(null);
+          }}
+        >
+          Clear all
+        </Button>
+      </View>
+    </Sheet>
   );
 }
 function Empty({
@@ -976,50 +1266,12 @@ function VenueSearchBar({ query, setQuery, autoFocus = false, label = "Search ve
   );
 }
 
-function Saved(): React.JSX.Element {
-  const store = useStore();
-  const nav = useNavigation<any>();
-  const [query, setQuery] = useState("");
-  const venues = store.venues.filter((v) => store.saved.includes(v.id));
-  const results = venues.filter((v) => matchesVenue(v, query));
-  const searching = Boolean(query.trim());
-  const { scrollProps, onTitleLayout } = useScrollTitle("Saved Spots");
-  return (
-    <ScrollView {...scrollProps} keyboardShouldPersistTaps="handled" style={s.screen} contentContainerStyle={s.page}>
-      <View onLayout={onTitleLayout} style={s.pageHeading}>
-        <View style={{ flex: 1 }}>
-          <Copy style={s.title}>Saved Spots</Copy>
-        </View>
-      </View>
-      <VenueSearchBar query={query} setQuery={setQuery} label="Search saved venues" />
-      <View style={s.resultsHeader}>
-        <Copy style={s.sectionTitle}>
-          {searching
-            ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
-            : `${venues.length} saved ${venues.length === 1 ? "spot" : "spots"}`}
-        </Copy>
-      </View>
-      {results.length ? (
-        results.map((v) => <VenueRow key={v.id} venue={v} />)
-      ) : searching && venues.length ? (
-        <Empty icon={Search} title="No matching saved spots" detail="Try another venue name or street." />
-      ) : (
-        <Empty
-          icon={Bookmark}
-          title="Keep a few good spots close"
-          detail="Tap the bookmark on a venue to find it here, with its latest crowd report."
-          action="Explore nearby"
-          onPress={() => nav.navigate("Nearby")}
-        />
-      )}
-    </ScrollView>
-  );
-}
-function SearchScreen(): React.JSX.Element {
+function SearchScreen({ route }: { route: { params?: Routes["Search"] } }): React.JSX.Element {
   const store = useStore();
   const [query, setQuery] = useState("");
+  const savedOnly = route.params?.savedOnly === true;
   const results = store.venues
-    .filter((v) => matchesVenue(v, query))
+    .filter((v) => (!savedOnly || store.saved.includes(v.id)) && matchesVenue(v, query))
     .sort(
       (a, b) => distanceMiles(a, store.origin) - distanceMiles(b, store.origin),
     );
@@ -1029,12 +1281,17 @@ function SearchScreen(): React.JSX.Element {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={s.page}
       >
-        <VenueSearchBar query={query} setQuery={setQuery} autoFocus />
+        <VenueSearchBar
+          query={query}
+          setQuery={setQuery}
+          autoFocus
+          label={savedOnly ? "Search saved venues" : "Search venues"}
+        />
         <View style={s.resultsHeader}>
           <Copy style={s.sectionTitle}>
             {query
               ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
-              : "Around College Park"}
+              : savedOnly ? "Saved spots" : "Around College Park"}
           </Copy>
         </View>
         {results.length ? (
@@ -1060,7 +1317,8 @@ function Trend({ reports }: { reports: Report[] }): React.JSX.Element {
   const buckets = crowdTrendBuckets(reports);
   const plotLeft = TREND_LABEL_COLUMN;
   const plotRight = width - 8;
-  const spacing = (plotRight - plotLeft - 32) / 4;
+  const last = buckets.length - 1;
+  const spacing = (plotRight - plotLeft - 32) / last;
   const bucketX = (i: number) => plotLeft + 16 + i * spacing;
   const points = buckets.flatMap((value, i) =>
     value === null ? [] : [{ x: bucketX(i), y: 105 - value * 27, bucket: i }],
@@ -1117,8 +1375,8 @@ function Trend({ reports }: { reports: Report[] }): React.JSX.Element {
         ))}
         {[
           { text: "1 hr ago", i: 0 },
-          { text: "30 min ago", i: 2 },
-          { text: "Now", i: 4 },
+          { text: "30 min ago", i: last / 2 },
+          { text: "Now", i: last },
         ].map(({ text, i }) => (
           <SvgText
             key={text}
@@ -1145,7 +1403,7 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
           {r.mine
             ? "Your report"
             : API_URL
-              ? "Community member"
+              ? r.authorRole ?? "Community member"
               : "Sample community member"}
         </Copy>
         <Copy style={s.small}>
@@ -1168,6 +1426,8 @@ function VenueDetail({ route }: any): React.JSX.Element {
   const venue = store.venues.find((v) => v.id === route.params.id);
   const { width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
+  const [visibleReportCount, setVisibleReportCount] = useState(3);
+  useEffect(() => setVisibleReportCount(3), [route.params.id]);
   if (!venue)
     return (
       <View style={s.screen}>
@@ -1178,7 +1438,13 @@ function VenueDetail({ route }: any): React.JSX.Element {
         />
       </View>
     );
-  const summary = crowdSummary(venue.id, store.reports, Date.now(), store.crowd[venue.id]);
+  const now = Date.now();
+  const summary = crowdSummary(venue.id, store.reports, now, store.crowd[venue.id]);
+  const latestReports = summary.recent.filter((report) => Date.parse(report.createdAt) <= now);
+  const recentLevelCounts = levels.map((level, index) => ({
+    name: level.name,
+    count: summary.recent.filter((report) => report.level === index).length,
+  })).filter(({ count }) => count > 0);
   const saved = store.saved.includes(venue.id);
   const distance = distanceMiles(venue, store.origin);
   const venueReports = store.reports
@@ -1222,38 +1488,28 @@ function VenueDetail({ route }: any): React.JSX.Element {
             <SaveVenueButton venueId={venue.id} />
             <View style={s.detailCrowd}>
               <View>
-                <Copy style={s.meta}>The crowd right now</Copy>
                 <Crowd venueId={venue.id} large />
                 <Copy style={[s.meta, { marginTop: 10 }]}>
                   {summary.stale
                     ? summary.latest
                       ? "No recent reports for this venue."
                       : "Be the first to report the crowd."
-                    : "Based on the past hour of crowd reports."}
+                    : "Based on the past 30 minutes of crowd reports"}
                 </Copy>
               </View>
               <View style={s.crowdContext}>
-                <View style={s.contextLine}>
-                  <Clock3 size={15} color={c.muted} />
-                  <Copy style={s.small}>{ageLabel(summary.age)}</Copy>
-                </View>
-                <View style={s.contextLine}>
+                <View style={s.crowdReportCounts}>
                   <Users size={15} color={c.muted} />
-                  <Copy style={s.small}>
-                    {summary.total > 1
-                      ? summary.level === null
-                        ? `${summary.agreeing} of ${summary.total} agree`
-                        : `${summary.agreeing} of ${summary.total} agree with “${levels[summary.level].name}”`
-                      : summary.total === 1
-                        ? "1 recent report"
-                        : "No recent reports"}
-                  </Copy>
+                  <View style={s.crowdReportCountLines}>
+                    {recentLevelCounts.length ? (
+                      recentLevelCounts.map(({ name, count }) => (
+                        <Copy key={name} style={s.small}>{count} reported {name}</Copy>
+                      ))
+                    ) : (
+                      <Copy style={s.small}>No recent reports</Copy>
+                    )}
+                  </View>
                 </View>
-                <Copy style={s.tiny}>
-                  {summary.total > 1
-                    ? "Reported in the last 30 min"
-                    : "A new report would help"}
-                </Copy>
               </View>
             </View>
             <View style={s.detailFacts}>
@@ -1286,12 +1542,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
             </View>
             <View style={s.detailSection}>
               <Copy style={s.sectionTitle}>Recent crowd trend</Copy>
-              <Copy style={[s.small, { marginTop: 4 }]}>
-                Based on reports from the past hour
-              </Copy>
-              {venueReports.some(
-                (r) => Date.now() - Date.parse(r.createdAt) <= 3600000,
-              ) ? (
+              {summary.recent.length > 0 ? (
                 <>
                   <Trend reports={venueReports} />
                   <Copy style={s.tiny}>
@@ -1352,13 +1603,32 @@ function VenueDetail({ route }: any): React.JSX.Element {
             </View>
             <View style={s.detailSection}>
               <Copy style={s.sectionTitle}>Latest reports</Copy>
-              {venueReports.slice(0, 3).map((r) => (
+              {latestReports.slice(0, visibleReportCount).map((r) => (
                 <RecentReport key={r.id} report={r} />
               ))}
-              {!venueReports.length && (
+              {!latestReports.length && (
                 <Copy style={[s.meta, { marginTop: 16 }]}>
-                  No reports yet. Share what you’re seeing.
+                  No reports in the past 30 minutes.
                 </Copy>
+              )}
+              {latestReports.length > visibleReportCount && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleReportCount((count) => count + 10)}
+                  style={({ pressed }) => [s.passwordToggle, pressed && s.pressed]}
+                >
+                  <ChevronDown size={18} color={c.accent} />
+                  <Copy style={s.passwordToggleText}>Show more reports</Copy>
+                </Pressable>
+              )}
+              {visibleReportCount > 3 && latestReports.length > 3 && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleReportCount(3)}
+                  style={({ pressed }) => [s.passwordToggle, pressed && s.pressed]}
+                >
+                  <Copy style={s.passwordToggleText}>Show fewer reports</Copy>
+                </Pressable>
               )}
             </View>
             {!API_URL && (
@@ -1400,13 +1670,34 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const [about, setAbout] = useState(false);
   const auth = route.params?.auth;
   const token = store.account?.token;
+  const [accountRole, setAccountRole] = useState<{ token: string; label: string | null } | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      setAccountRole(null);
+      if (!API_URL || !token) return;
+
+      let active = true;
+      void request("/auth/role/", {}, token)
+        .then(({ role }) => {
+          if (active) setAccountRole({ token, label: role });
+        })
+        .catch(() => {
+          // Leave the label hidden when the server cannot confirm the role.
+        });
+      return () => {
+        active = false;
+      };
+    }, [token]),
+  );
   const [history, setHistory] = useState<Report[] | null>(null);
+  const [totalReports, setTotalReports] = useState<number | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [visibleReportCount, setVisibleReportCount] = useState(3);
   useEffect(() => setVisibleReportCount(3), [token]);
   useFocusEffect(
     useCallback(() => {
       setHistory(null);
+      setTotalReports(null);
       setHistoryError(false);
       if (!API_URL || !token) return;
 
@@ -1414,14 +1705,17 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       let timer: ReturnType<typeof setTimeout> | undefined;
       async function refreshHistory() {
         try {
-          const reports: Report[] = await request("/reports/mine/", {}, token);
+          const { reports, total }: { reports: Report[]; total: number } =
+            await request("/reports/mine/?include_total=1", {}, token);
           if (active) {
             setHistory(reports);
+            setTotalReports(total);
             setHistoryError(false);
           }
         } catch {
           if (active) {
             setHistory(null);
+            setTotalReports(null);
             setHistoryError(true);
           }
         } finally {
@@ -1475,9 +1769,11 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
             <Copy accessibilityRole="header" style={s.profileName}>
               {store.account.first_name || store.account.username}
             </Copy>
-            <Copy style={[s.meta, { textAlign: "center" }]}>
-              Community member
-            </Copy>
+            {accountRole && accountRole.token === token && (
+              <Copy style={[s.meta, { textAlign: "center" }]}>
+                {accountRole.label ?? "Community Member"}
+              </Copy>
+            )}
           </View>
           <View style={s.profileCounts}>
             <Pressable
@@ -1490,7 +1786,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
             </Pressable>
             <View style={s.countDivider} />
             <View style={s.countBlock}>
-              <Copy style={s.count}>{history?.length ?? "—"}</Copy>
+              <Copy style={s.count}>{totalReports ?? "—"}</Copy>
               <Copy style={s.meta}>Your reports</Copy>
             </View>
           </View>
@@ -2239,6 +2535,7 @@ function AppContent(): React.JSX.Element {
         id: String(response.id),
         createdAt: response.created_at,
         verified: !!response.verified_nearby,
+        authorRole: response.author_role,
       };
       verified = !!response.verified_nearby;
     }
@@ -2608,8 +2905,49 @@ const s = StyleSheet.create({
     marginBottom: 16,
   },
   filters: { gap: 8, alignItems: "center" },
+  direction: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 4 },
+  directionText: { fontFamily: f.semibold, fontSize: 12, lineHeight: 16 },
+  popping: {
+    paddingTop: 16,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
+  },
+  flame: { width: 20, height: 20 },
+  flameCore: {
+    position: "absolute",
+    left: 5,
+    bottom: 2,
+    width: 10,
+    height: 10,
+  },
+  poppingHeading: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 12 },
+  poppingCard: {
+    width: 156,
+    borderRadius: 10,
+    overflow: "hidden",
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  poppingPhoto: { width: "100%", height: 88, borderRadius: 0 },
+  poppingName: { fontFamily: f.bold, fontSize: 14, lineHeight: 19, color: c.ink },
+  savedControls: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 0 },
+  filterCount: {
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: c.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterCountText: { fontFamily: f.bold, fontSize: 12, lineHeight: 16, color: c.white },
   filter: {
     minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     justifyContent: "center",
     paddingHorizontal: 15,
     borderWidth: 1,
@@ -2779,23 +3117,6 @@ const s = StyleSheet.create({
   },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendDot: { width: 7, height: 7, borderRadius: 4 },
-  reportPrompt: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    padding: 16,
-    backgroundColor: c.accentLight,
-    borderRadius: 10,
-    marginTop: 24,
-  },
-  promptIcon: { width: 36, alignItems: "center" },
-  promptTitle: { fontFamily: f.bold, fontSize: 14, lineHeight: 21 },
-  promptAction: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minHeight: 44,
-  },
   link: { color: c.accent, fontFamily: f.bold, fontSize: 13 },
   tabOuter: {
     backgroundColor: c.white,
@@ -2904,15 +3225,10 @@ const s = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: c.border,
   },
-  // Under the crowd label, wrapping onto more lines on narrow screens.
-  crowdContext: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    columnGap: 16,
-    rowGap: 6,
-  },
+  crowdContext: { gap: 6 },
   contextLine: { flexDirection: "row", gap: 7, alignItems: "center", flexShrink: 1 },
+  crowdReportCounts: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
+  crowdReportCountLines: { gap: 4 },
   detailFacts: {
     flexDirection: "row",
     paddingVertical: 24,

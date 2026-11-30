@@ -5,7 +5,7 @@ from django.urls import path
 from venues.views import VenueList
 from reports.views import ReportCreate, MyReports
 from favorites.views import FavoriteList, FavoriteDetail
-from users.views import SignIn, SignOut, Register
+from users.views import AccountRole, SignIn, SignOut, Register
 from users.signup_views import SignupResend, SignupStart, SignupVerify
 
 signup_steps = [
@@ -23,5 +23,6 @@ urlpatterns = signup_steps + [
     path("api/favorites/", FavoriteList.as_view()),
     path("api/favorites/<int:venue_id>/", FavoriteDetail.as_view()),
     path("api/auth/sign-in/", SignIn.as_view()),
+    path("api/auth/role/", AccountRole.as_view()),
     path("api/auth/sign-out/", SignOut.as_view()),
 ]

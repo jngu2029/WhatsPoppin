@@ -25,6 +25,7 @@ export const colors = {
   highlight: brand.accent,
   highlightLight: "#F1DDFD",
   savedFill: brand.secondary,
+  flameCore: "#FFB23F", // bright center of the "Poppin right now" flame
   onPrimary: "#FFFFFF",
   onPrimaryMuted: "#E9CFE3", // secondary text on the plum header: 8.7:1
   white: "#FFFFFF",

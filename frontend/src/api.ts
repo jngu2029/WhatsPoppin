@@ -63,6 +63,7 @@ export async function loadVenues(): Promise<{
         createdAt: r.created_at,
         wait: r.wait_time === 5 ? null : r.wait_time,
         verified: !!r.verified_nearby,
+        authorRole: r.author_role,
       })),
     ),
     crowd: Object.fromEntries(data.map((v: any) => [v.id, v.crowd])),

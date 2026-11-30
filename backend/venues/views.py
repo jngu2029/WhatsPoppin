@@ -14,6 +14,7 @@ class VenueList(generics.ListAPIView):
 
     def get_queryset(self):
         return Venue.objects.prefetch_related(Prefetch(
-            "crowd_reports", queryset=CrowdReport.objects.order_by("-created_at")[:100],
+            "crowd_reports",
+            queryset=CrowdReport.objects.select_related("user").order_by("-created_at")[:100],
             to_attr="preview_reports",
         ))

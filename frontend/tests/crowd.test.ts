@@ -4,6 +4,9 @@ import {
   ageLabel,
   backendLevel,
   crowdSummary,
+  crowdDirection,
+  crowdNow,
+  crowdPositionLevel,
   distanceMiles,
   collegePark,
   Report,
@@ -98,4 +101,26 @@ test("sign-in accepts a username or a valid email", () => {
   assert.equal(signInIdentifierError("  "), "Enter your username or email.");
   for (const bad of ["alex@", "@example.com", "alex@example", "a b@example.com"])
     assert.equal(signInIdentifierError(bad), "Enter a valid email address.", bad);
+});
+
+test("a dot on or near a level's line shows that level; in between shows both", () => {
+  assert.deepEqual(crowdPositionLevel(2.1), { low: 2, high: 2, label: "Busy", bars: 3 });
+  assert.deepEqual(crowdPositionLevel(2.5), { low: 2, high: 3, label: "Busy–Packed", bars: 3.5 });
+  assert.deepEqual(crowdPositionLevel(0.5), { low: 0, high: 1, label: "Quiet–Moderate", bars: 1.5 });
+  assert.equal(crowdPositionLevel(0.8).label, "Moderate");
+});
+
+test("every screen's crowd level follows the newest dot", () => {
+  // Newest dot: a Busy and a Packed report in the last two minutes average to 2.5.
+  const shown = crowdNow(1, [report(1, 2), report(2, 3)], now);
+  assert.equal(shown.label, "Busy–Packed");
+  assert.equal(shown.bars, 3.5);
+  assert.equal(crowdNow(1, [report(45, 2)], now).label, "Needs update");
+});
+
+test("the crowd direction compares the newest dot with the one before it", () => {
+  assert.equal(crowdDirection(1, [report(15, 1), report(1, 3)], now), "up");
+  assert.equal(crowdDirection(1, [report(15, 3), report(1, 1)], now), "down");
+  assert.equal(crowdDirection(1, [report(15, 2), report(1, 2)], now), null);
+  assert.equal(crowdDirection(1, [report(1, 2)], now), null);
 });

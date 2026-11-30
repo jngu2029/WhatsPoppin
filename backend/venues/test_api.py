@@ -34,6 +34,38 @@ class MobileAPITests(APITestCase):
         self.assertIsNone(mine["wait"])
         self.assertTrue(mine["mine"])
 
+    def test_my_report_total_includes_reports_outside_history_limit(self):
+        CrowdReport.objects.bulk_create([
+            CrowdReport(user=self.user, venue=self.venue, crowd_level=3, wait_time=5)
+            for _ in range(101)
+        ])
+        CrowdReport.objects.create(
+            user=self.other, venue=self.venue, crowd_level=3, wait_time=5
+        )
+        self.client.force_authenticate(self.user)
+        response = self.client.get("/api/reports/mine/?include_total=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total"], 101)
+        self.assertEqual(len(response.data["reports"]), 100)
+
+    def test_public_reports_show_author_roles_without_account_details(self):
+        report = CrowdReport.objects.create(
+            user=self.user, venue=self.venue, crowd_level=3, wait_time=5
+        )
+        for staff, superuser, role in [
+            (False, False, "Community member"),
+            (True, False, "Staff"),
+            (True, True, "Admin"),
+        ]:
+            with self.subTest(role=role):
+                User.objects.filter(pk=self.user.pk).update(is_staff=staff, is_superuser=superuser)
+                response = self.client.get("/api/venues/")
+                public_report = response.data[0]["reports"][0]
+                self.assertEqual(public_report["id"], report.pk)
+                self.assertEqual(public_report["author_role"], role)
+                for field in ("user", "username", "email"):
+                    self.assertNotIn(field, public_report)
+
     def test_report_cooldown_is_per_user_across_venues(self):
         self.client.force_authenticate(self.user)
         data = {"venue": self.venue.id, "crowd_level": 3, "wait_time": 5}

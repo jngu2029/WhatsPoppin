@@ -30,6 +30,20 @@ class SignInTests(APITestCase):
         self.assertEqual(response.data["username"], "alex")
         self.assertTrue(response.data["token"])
 
+    def test_account_role_requires_authentication_and_prioritizes_superuser(self):
+        url = "/api/auth/role/"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        token = self.sign_in("alex").data["token"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+        for staff, superuser, expected in [
+            (False, False, None), (True, False, "Staff"), (True, True, "Admin"),
+        ]:
+            with self.subTest(role=expected):
+                User.objects.filter(pk=self.alex.pk).update(
+                    is_staff=staff, is_superuser=superuser
+                )
+                self.assertEqual(self.client.get(url).data, {"role": expected})
+
     def test_email_signs_in_to_its_own_account(self):
         response = self.sign_in("alex@example.com")
         self.assertEqual(response.status_code, 200)

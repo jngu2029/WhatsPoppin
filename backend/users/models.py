@@ -53,6 +53,14 @@ class User(AbstractUser):
             self.email = self.__class__.objects.normalize_email(self.email).lower()
         super().save(*args, **kwargs)
 
+    @property
+    def role_label(self):
+        if self.is_superuser:
+            return "Admin"
+        if self.is_staff:
+            return "Staff"
+        return None
+
     def __str__(self):
         return f"{self.username} ({self.email})"
 
