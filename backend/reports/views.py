@@ -47,11 +47,14 @@ class MyReports(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        rows = CrowdReport.objects.filter(user=request.user)[:100]
+        reports = CrowdReport.objects.filter(user=request.user)
         def level(value):
             return 0 if value <= 1 else 1 if value == 2 else 2 if value <= 4 else 3
-        return Response([{
+        recent = [{
             "id": str(row.id), "venueId": row.venue_id, "level": level(row.crowd_level),
             "createdAt": row.created_at.isoformat(), "wait": None if row.wait_time == 5 else row.wait_time,
             "mine": True,
-        } for row in rows])
+        } for row in reports[:100]]
+        if request.query_params.get("include_total") == "1":
+            return Response({"reports": recent, "total": reports.count()})
+        return Response(recent)

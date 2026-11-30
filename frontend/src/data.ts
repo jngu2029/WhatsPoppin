@@ -1,3 +1,4 @@
+import { WeeklyHours } from "./hours";
 import { levels } from "./theme";
 
 export type Report = {
@@ -7,6 +8,7 @@ export type Report = {
   createdAt: string;
   wait: number | null;
   mine?: boolean;
+  authorRole?: "Admin" | "Staff" | "Community member";
   // True when the server confirmed the reporter was at the venue. Unset in preview data.
   verified?: boolean;
 };
@@ -28,8 +30,11 @@ export type Venue = {
   image: string;
   description: string;
   cover: number | null;
-  hours: string | null;
+  hours: WeeklyHours | null;
 };
+// Sample venues use the same hours every day.
+const everyDay = (open: string, close: string): WeeklyHours =>
+  Array.from({ length: 7 }, () => ({ open, close }));
 export const collegePark = { latitude: 38.9822, longitude: -76.9373 };
 // Illustrative data, not current conditions or verified business information.
 export const demoVenues: Venue[] = [
@@ -46,7 +51,7 @@ export const demoVenues: Venue[] = [
     description:
       "A neighborhood gathering place for a drink, a game, and good company.",
     cover: 0,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 2,
@@ -60,7 +65,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1550966871-3ed3cdb5ed0c?auto=format&fit=crop&w=1000&q=85",
     description: "Game-day energy downstairs. A livelier scene upstairs.",
     cover: 5,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 3,
@@ -74,7 +79,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1572116469696-31de0f17cc34?auto=format&fit=crop&w=1000&q=85",
     description: "A familiar spot for late nights and a little more energy.",
     cover: 10,
-    hours: "Open until 2 am",
+    hours: everyDay("16:00", "02:00"),
   },
   {
     id: 4,
@@ -89,7 +94,7 @@ export const demoVenues: Venue[] = [
     description:
       "Something to sip, a board game to share, and space to settle in.",
     cover: 0,
-    hours: "Open until 11 pm",
+    hours: everyDay("11:00", "23:00"),
   },
   {
     id: 5,
@@ -103,7 +108,7 @@ export const demoVenues: Venue[] = [
       "https://images.unsplash.com/photo-1414235077428-338989a2e8c0?auto=format&fit=crop&w=1000&q=85",
     description: "A laid-back stop for dinner and a drink.",
     cover: 0,
-    hours: "Open until midnight",
+    hours: everyDay("11:30", "00:00"),
   },
 ];
 export function seedReports(now = Date.now()): Report[] {
@@ -215,10 +220,18 @@ export function ageLabel(age: number | null) {
           : `${Math.floor(age / 1440)} days ago`;
 }
 
+// The trend graph covers the past hour with a dot every 7.5 minutes (9 dots).
+// Report counts and "agree" numbers still use only the past 30 minutes.
+const TREND_MINUTES = 60;
+const BUCKET_MINUTES = 7.5;
 export function crowdTrendBuckets(reports: Report[], now = Date.now()) {
-  return [60, 45, 30, 15, 0].map((minutes) => {
-    const end = now - Math.max(0, minutes - 7.5) * 60000;
-    const start = now - Math.min(60, minutes + 7.5) * 60000;
+  const marks = Array.from(
+    { length: TREND_MINUTES / BUCKET_MINUTES + 1 },
+    (_, i) => TREND_MINUTES - i * BUCKET_MINUTES,
+  );
+  return marks.map((minutes) => {
+    const end = now - Math.max(0, minutes - BUCKET_MINUTES / 2) * 60000;
+    const start = now - Math.min(TREND_MINUTES, minutes + BUCKET_MINUTES / 2) * 60000;
     const matches = reports.filter(
       (r) => Date.parse(r.createdAt) >= start && Date.parse(r.createdAt) <= end,
     );
@@ -239,6 +252,59 @@ export function crowdTrendRange(venueId: number, reports: Report[], now = Date.n
   return { low, high, label };
 }
 
+// How close (in levels) the graph's dot must be to a level's line to count as
+// that level. Farther than this from every line, it shows as in between.
+const LEVEL_SNAP = 0.25;
+
+// Where the venue page's trend graph puts its newest dot (0 = Quiet … 3 = Packed).
+export function currentCrowdPosition(venueId: number, reports: Report[], now = Date.now()) {
+  const buckets = crowdTrendBuckets(reports.filter((r) => r.venueId === venueId), now);
+  for (let i = buckets.length - 1; i >= 0; i--) if (buckets[i] !== null) return buckets[i];
+  return null;
+}
+
+// Turns a dot position into a level ("Busy") or an in-between level
+// ("Busy–Packed"), plus how many meter bars to fill (e.g. 3.5).
+export function crowdPositionLevel(value: number) {
+  const nearest = Math.min(levels.length - 1, Math.max(0, Math.round(value)));
+  if (Math.abs(value - nearest) <= LEVEL_SNAP)
+    return { low: nearest, high: nearest, label: levels[nearest].name, bars: nearest + 1 };
+  const low = Math.min(levels.length - 2, Math.max(0, Math.floor(value)));
+  return {
+    low,
+    high: low + 1,
+    label: `${levels[low].name}–${levels[low + 1].name}`,
+    bars: low + 1.5,
+  };
+}
+
+// The level every screen shows: lists, map, filters, sorting, and the venue page.
+// It follows the newest dot on the venue's trend graph, so an in-between dot reads
+// "Moderate–Busy". With no dot (server level only) it falls back to the consensus.
+export function crowdNow(venueId: number, reports: Report[], now = Date.now(), crowd?: ServerCrowd) {
+  const summary = crowdSummary(venueId, reports, now, crowd);
+  if (summary.stale || summary.level === null)
+    return { summary, stale: true, label: "Needs update", low: null, high: null, bars: 0, value: null };
+  const position = currentCrowdPosition(venueId, reports, now);
+  const shown =
+    position !== null
+      ? crowdPositionLevel(position)
+      : { low: summary.level, high: summary.level, label: levels[summary.level].name, bars: summary.level + 1 };
+  return { summary, stale: false, ...shown, value: position ?? summary.level };
+}
+
+// Is the crowd growing or shrinking? Compares the newest dot on the trend graph
+// with the one before it. Half a level or more counts as a change.
+export function crowdDirection(venueId: number, reports: Report[], now = Date.now()) {
+  const dots = crowdTrendBuckets(reports.filter((r) => r.venueId === venueId), now).filter(
+    (value): value is number => value !== null,
+  );
+  if (dots.length < 2) return null;
+  const change = dots[dots.length - 1] - dots[dots.length - 2];
+  return change >= 0.5 ? "up" : change <= -0.5 ? "down" : null;
+}
+
 export function crowdTrendLabel(venueId: number, reports: Report[], now = Date.now()) {
-  return crowdTrendRange(venueId, reports, now)?.label ?? null;
+  const position = currentCrowdPosition(venueId, reports, now);
+  return position === null ? null : crowdPositionLevel(position).label;
 }

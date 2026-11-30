@@ -3,6 +3,8 @@ from decimal import Decimal
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
+from venues.hours import validate_hours
+
 
 class Venue(models.Model):
     """A bar, club, or other nightlife place users can discover."""
@@ -41,6 +43,16 @@ class Venue(models.Model):
         help_text="Cover charge in US dollars.",
     )
     image_url = models.URLField(max_length=500, blank=True)
+    hours = models.JSONField(
+        null=True,
+        blank=True,
+        validators=[validate_hours],
+        help_text=(
+            'Seven entries, Monday first. Each is null for closed or '
+            '{"open": "17:00", "close": "02:00"} in 24-hour time; a closing time '
+            "at or before the opening time means after midnight. Leave empty if unknown."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

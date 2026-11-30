@@ -20,8 +20,8 @@ test("rapid submissions send one request, and failure releases the form", async 
 });
 import { emailError, isAtLeast21, parseBirthDate, passwordError, resendLabel } from "../src/signup";
 test("emails must look like real addresses", () => {
-  assert.equal(emailError(" person@example.com "), null);
-  for (const bad of ["person", "person@", "@example.com", "person@example", "a b@example.com"])
+  assert.equal(emailError("Person@Example.com"), null);
+  for (const bad of ["person", "person@", "@example.com", "person@example", "a b@example.com", " person@example.com", "person@example.com "])
     assert.ok(emailError(bad), bad);
 });
 test("passwords need 10 characters, an uppercase letter and a number", () => {

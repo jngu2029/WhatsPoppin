@@ -19,6 +19,13 @@ class SignIn(APIView):
         return Response({"token": token.key, "username": user.username, "first_name": user.first_name})
 
 
+class AccountRole(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({"role": request.user.role_label})
+
+
 class SignOut(APIView):
     permission_classes = [IsAuthenticated]
 

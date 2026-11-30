@@ -1,4 +1,4 @@
-import Registration from "./src/Registration";
+import Registration, { type TopBar } from "./src/Registration";
 import React, {
   createContext,
   useCallback,
@@ -22,12 +22,16 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import * as SplashScreen from "expo-splash-screen";
 import {
   useFonts,
   Manrope_400Regular,
@@ -69,12 +73,20 @@ import {
   MapPin,
   Search,
   Settings2,
-  ShieldCheck,
   UserRound,
   Users,
   X,
+  Flame,
+  TrendingUp,
+  TrendingDown,
+  Pencil,
+  Plus,
+  Building2,
 } from "lucide-react-native";
 import Svg, { Line, Circle, Text as SvgText } from "react-native-svg";
+import { keyboardAvoidBehavior, keyboardScrollProps } from "./src/keyboard";
+import { hoursLabel } from "./src/hours";
+import { VenueEditor } from "./src/VenueEditor";
 import { colors as c, font as f, levels } from "./src/theme";
 import {
   Venue,
@@ -87,6 +99,10 @@ import {
   crowdTrendBuckets,
   crowdTrendLabel,
   crowdTrendRange,
+  crowdPositionLevel,
+  currentCrowdPosition,
+  crowdNow,
+  crowdDirection,
   distanceMiles,
   ageLabel,
   signInIdentifierError,
@@ -111,6 +127,11 @@ type Store = {
   error: string;
   refreshing: boolean;
   account: Account | null;
+  // "Admin", "Staff", or null for a community member. Undefined until the server answers.
+  role: string | null | undefined;
+  // Staff and admins can add and edit venues. The server checks again on every save.
+  isStaff: boolean;
+  refreshRole: () => void;
   origin: typeof collegePark;
   radius: number;
   reportVenue: Venue | null;
@@ -127,9 +148,53 @@ type Store = {
   toast: (text: string) => void;
   setPicker: (p: boolean) => void;
   setLocationSheet: (p: boolean) => void;
+  // The page title shown in the top bar once the page's own title scrolls away.
+  headerTitle: string | null;
+  setHeaderTitle: React.Dispatch<React.SetStateAction<string | null>>;
+  // A page inside the You tab (sign-up) that puts its back arrow and title in the top bar.
+  topBar: TopBar | null;
+  setTopBar: (bar: TopBar | null) => void;
 };
 const Context = createContext<Store>(null!);
 const useStore = (): Store => useContext(Context);
+
+// Puts `title` in the top bar while the page's own title is scrolled out of view.
+// Attach onTitleLayout to a direct child of the ScrollView content that holds the title.
+function useScrollTitle(title: string | null) {
+  const { setHeaderTitle } = useStore();
+  const titleBottom = useRef(Infinity);
+  const offset = useRef(0);
+  const focused = useRef(false);
+  const update = useCallback(() => {
+    if (!focused.current) return;
+    setHeaderTitle(title && offset.current > titleBottom.current ? title : null);
+  }, [title, setHeaderTitle]);
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      update();
+      return () => {
+        focused.current = false;
+        // Only clear our own title, in case the next page already set its own.
+        setHeaderTitle((current) => (current === title ? null : current));
+      };
+    }, [update, title, setHeaderTitle]),
+  );
+  return {
+    scrollProps: {
+      scrollEventThrottle: 16,
+      onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        offset.current = e.nativeEvent.contentOffset.y;
+        update();
+      },
+    },
+    onTitleLayout: (e: LayoutChangeEvent) => {
+      const { y, height } = e.nativeEvent.layout;
+      titleBottom.current = y + height;
+      update();
+    },
+  };
+}
 type Routes = {
   Main: NavigatorScreenParams<{
     Nearby: undefined;
@@ -137,11 +202,18 @@ type Routes = {
     Profile: { auth?: "signIn" | "register" } | undefined;
   }>;
   Venue: { id: number };
-  Search: undefined;
+  Search: { savedOnly?: boolean } | undefined;
+  ManageVenues: undefined;
+  VenueEditor: { id?: number } | undefined;
 };
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
 const STORAGE = "whatspoppin-preview-v1";
+const LOGO = require("./assets/logo.png");
+// How long saving/unsaving a venue waits before it can be pressed again.
+const SAVE_COOLDOWN_MS = 500;
+// Native builds: hold the splash screen (logo on plum, see app.json) until App hides it.
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 const waitLabels = ["0–5 min", "5–10 min", "10–20 min", "20–30 min", "30+ min"];
 
 function Copy({
@@ -234,24 +306,26 @@ function Button({
 function Crowd({
   venueId,
   large = false,
+  alignLeft = false,
 }: {
   venueId: number;
   large?: boolean;
+  // Lists line the label and meter up on the right; cards and the venue page on the left.
+  alignLeft?: boolean;
 }): React.JSX.Element {
   const { reports, crowd } = useStore();
   const now = Date.now();
-  const summary = crowdSummary(venueId, reports, now, crowd[venueId]);
-  const trend = summary.stale ? null : crowdTrendRange(venueId, reports, now);
-  const low = trend?.low ?? summary.level;
-  const high = trend?.high ?? summary.level;
-  const filledSegments =
-    summary.stale || low === null || high === null ? 0 : 1 + (low + high) / 2;
+  // Same level on every screen: the newest dot on the venue's trend graph.
+  const shown = crowdNow(venueId, reports, now, crowd[venueId]);
+  const summary = shown.summary;
+  const high = shown.high;
+  const filledSegments = shown.bars;
   const darkness = Math.max(0, (filledSegments - 1) / (levels.length - 1));
   const meterColor = `hsl(140, 70%, ${52 - 32 * darkness}%)`;
-  const color = summary.stale || high === null ? c.muted : levels[high].color;
-  const label = summary.stale ? "Needs update" : trend?.label ?? levels[summary.level ?? 0].name;
+  const color = shown.stale || high === null ? c.muted : levels[high].color;
+  const label = shown.label;
   return (
-    <View style={[s.crowd, large && { alignItems: "flex-start" }]}>
+    <View style={[s.crowd, (large || alignLeft) && { alignItems: "flex-start" }]}>
       <Copy
         style={[
           s.crowdName,
@@ -311,23 +385,95 @@ function VenuePhoto({
     </View>
   );
 }
+// The bookmark as a status icon only (same look as the tappable one on Nearby).
+function SavedMark({ saved }: { saved: boolean }): React.JSX.Element {
+  return (
+    <View
+      accessible
+      accessibilityLabel={saved ? "Saved" : "Not saved"}
+      style={s.iconButton}
+    >
+      <Bookmark
+        size={22}
+        color={saved ? c.accent : c.ink}
+        fill={saved ? c.savedFill : "none"}
+        strokeWidth={1.7}
+      />
+    </View>
+  );
+}
+// Venue page: one button that saves or unsaves, then waits 0.5 s before it
+// can be pressed again. Saved state is shared, so every bookmark icon updates.
+function SaveVenueButton({ venueId }: { venueId: number }): React.JSX.Element {
+  const store = useStore();
+  const saved = store.saved.includes(venueId);
+  const [coolingDown, setCoolingDown] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: coolingDown }}
+      disabled={coolingDown}
+      onPress={async () => {
+        setCoolingDown(true);
+        try {
+          await store.toggleSave(venueId);
+        } finally {
+          timer.current = setTimeout(() => setCoolingDown(false), SAVE_COOLDOWN_MS);
+        }
+      }}
+      style={({ pressed }) => [
+        s.saveVenueButton,
+        // Saved: the saved-icon pink. Not saved: the "Moderate" crowd color.
+        { backgroundColor: saved ? c.savedFill : levels[1].color },
+        pressed && { opacity: 0.85 },
+      ]}
+    >
+      <Bookmark size={16} color={c.white} fill={saved ? c.white : "none"} strokeWidth={1.8} />
+      <Copy style={s.saveVenueText}>
+        {saved ? "Remove venue from saved" : "Save this venue"}
+      </Copy>
+    </Pressable>
+  );
+}
 function VenueRow({
   venue,
   compact = false,
+  canSave = false,
+  checkIn = false,
 }: {
   venue: Venue;
   compact?: boolean;
+  // Only the Nearby list lets people save or unsave from the bookmark icon.
+  // Elsewhere it just shows whether the venue is saved.
+  canSave?: boolean;
+  // Saved list: show whether the crowd is growing, and fade spots with no recent reports.
+  checkIn?: boolean;
 }): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
   const { width } = useAppDimensions();
-  const summary = crowdSummary(venue.id, store.reports, Date.now(), store.crowd[venue.id]);
+  const now = Date.now();
+  const shown = crowdNow(venue.id, store.reports, now, store.crowd[venue.id]);
+  const summary = shown.summary;
   const distance = distanceMiles(venue, store.origin);
+  const direction = checkIn && !shown.stale ? crowdDirection(venue.id, store.reports, now) : null;
   return (
-    <View style={[s.venueRow, compact && { paddingVertical: 12 }]}>
+    <View
+      style={[
+        s.venueRow,
+        compact && { paddingVertical: 12 },
+        checkIn && shown.stale && { opacity: 0.55 },
+      ]}
+    >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`View ${venue.name}, ${summary.stale ? "needs update" : crowdTrendLabel(venue.id, store.reports) ?? levels[summary.level!].name}`}
+        accessibilityLabel={`View ${venue.name}, ${shown.stale ? "needs update" : shown.label}${
+          direction === "up" ? ", getting busier" : direction === "down" ? ", calming down" : ""
+        }`}
         onPress={() => nav.navigate("Venue", { id: venue.id })}
         style={({ pressed }) => [s.rowMain, pressed && { opacity: 0.7 }]}
       >
@@ -337,10 +483,7 @@ function VenueRow({
         />
         <View style={s.rowContent}>
           <Copy style={s.venueName}>{venue.name}</Copy>
-          <Copy style={s.meta}>
-            {venue.kind} <Copy style={s.dot}> · </Copy>
-            {distance.toFixed(1)} mi
-          </Copy>
+          <Copy style={s.meta}>{distance.toFixed(1)} mi</Copy>
           <View style={s.freshness}>
             <Clock3 size={12} color={c.muted} strokeWidth={1.7} />
             <Copy style={s.small}>{ageLabel(summary.age)}</Copy>
@@ -352,19 +495,38 @@ function VenueRow({
               </>
             )}
           </View>
+          {direction && (
+            <View style={s.direction}>
+              {direction === "up" ? (
+                <TrendingUp size={14} color={c.packed} strokeWidth={2} />
+              ) : (
+                <TrendingDown size={14} color={c.quiet} strokeWidth={2} />
+              )}
+              <Copy style={[s.directionText, { color: direction === "up" ? c.packed : c.quiet }]}>
+                {direction === "up" ? "Getting busier" : "Calming down"}
+              </Copy>
+            </View>
+          )}
+          {checkIn && shown.stale && (
+            <Copy style={s.small}>No reports in the last 30 min</Copy>
+          )}
         </View>
       </Pressable>
       <View style={s.rowTrailing}>
-        <IconButton
-          icon={Bookmark}
-          label={
-            store.saved.includes(venue.id)
-              ? `Unsave ${venue.name}`
-              : `Save ${venue.name}`
-          }
-          active={store.saved.includes(venue.id)}
-          onPress={() => void store.toggleSave(venue.id)}
-        />
+        {canSave ? (
+          <IconButton
+            icon={Bookmark}
+            label={
+              store.saved.includes(venue.id)
+                ? `Unsave ${venue.name}`
+                : `Save ${venue.name}`
+            }
+            active={store.saved.includes(venue.id)}
+            onPress={() => void store.toggleSave(venue.id)}
+          />
+        ) : (
+          <SavedMark saved={store.saved.includes(venue.id)} />
+        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View crowd at ${venue.name}`}
@@ -376,35 +538,69 @@ function VenueRow({
     </View>
   );
 }
-function Brand(): React.JSX.Element {
+type CurrentRoute = { name: string; params?: any } | undefined;
+function Brand({
+  route,
+  onBack,
+}: {
+  route: CurrentRoute;
+  onBack: () => void;
+}): React.JSX.Element {
+  const { headerTitle, venues, topBar } = useStore();
   const { top } = useSafeAreaInsets();
   const { height } = useAppDimensions();
+  // Search and venue pages put their back arrow and title in this bar.
+  const tabBar = route?.name === "Profile" ? topBar : null;
+  const pageTitle =
+    route?.name === "Search"
+      ? "Search"
+      : route?.name === "Venue"
+        ? venues.find((v) => v.id === route.params?.id)?.name ?? "Venue"
+        : route?.name === "ManageVenues"
+          ? "Manage Venues"
+          : route?.name === "VenueEditor"
+            ? route.params?.id
+              ? "Edit Venue"
+              : "New Venue"
+            : tabBar?.title ?? null;
   return (
     <View style={[s.brandOuter, { paddingTop: top }]}>
+      {/* Equal-width sides keep the text centered, lined up with page titles. */}
       <View style={[s.brandBar, height < 500 && { height: 44 }]}>
-        <View style={s.brandName}>
-          <View style={s.brandMark}>
-            {[11, 19, 27].map((height, i) => (
-              <View
-                key={i}
-                style={{
-                  width: 6,
-                  height,
-                  borderRadius: 2,
-                  backgroundColor: c.accent,
-                }}
-              />
-            ))}
-          </View>
-          <Copy style={s.wordmark}>
-            whatspoppin<Copy style={{ color: c.accent }}>.</Copy>
-          </Copy>
+        <View style={s.brandSide}>
+          {pageTitle ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+              onPress={tabBar ? tabBar.onBack : onBack}
+              style={({ pressed }) => [
+                s.iconButton,
+                s.brandBack,
+                pressed && { backgroundColor: "rgba(255,255,255,0.16)" },
+              ]}
+            >
+              <ArrowLeft size={24} color={c.onPrimary} strokeWidth={2} />
+            </Pressable>
+          ) : (
+            <Image
+              source={LOGO}
+              style={[s.brandLogo, height < 500 && { width: 30, height: 30 }]}
+              accessible={false}
+            />
+          )}
         </View>
-        <View style={s.previewTag}>
-          <View style={s.previewDot} />
-          <Copy style={s.previewText}>
-            {API_URL ? "Community reports" : "Sample preview"}
-          </Copy>
+        <Copy accessibilityRole="header" style={s.wordmark} numberOfLines={1}>
+          {pageTitle ?? headerTitle ?? "WhatsPoppin"}
+        </Copy>
+        <View style={[s.brandSide, { alignItems: "flex-end" }]}>
+          {!API_URL && (
+            <View style={s.previewTag}>
+              <View style={s.previewDot} />
+              <Copy style={s.previewText} numberOfLines={1}>
+                Sample preview
+              </Copy>
+            </View>
+          )}
         </View>
       </View>
     </View>
@@ -470,36 +666,96 @@ function BottomBar({
   );
 }
 function Nearby(): React.JSX.Element {
+  return <VenueDiscovery />;
+}
+
+function Saved(): React.JSX.Element {
+  return <VenueDiscovery savedOnly />;
+}
+
+function VenueDiscovery({ savedOnly = false }: { savedOnly?: boolean }): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
   const { width, height } = useAppDimensions();
   const compact = height < 500;
   const desktop = width >= 1000;
   const [mode, setMode] = useState("List");
-  const [filter, setFilter] = useState<number | null>(null);
-  const [sort, setSort] = useState<"distance" | "crowd">("distance");
-  const venues = store.venues
-    .filter((v) => distanceMiles(v, store.origin) <= store.radius)
-    .filter(
-      (v) =>
-        filter === null ||
-        (!crowdSummary(v.id, store.reports, Date.now(), store.crowd[v.id]).stale &&
-          crowdSummary(v.id, store.reports, Date.now(), store.crowd[v.id]).level === filter),
-    )
-    .sort((a, b) =>
-      sort === "distance"
-        ? distanceMiles(a, store.origin) - distanceMiles(b, store.origin)
-        : (crowdSummary(a.id, store.reports, Date.now(), store.crowd[a.id]).stale
-            ? 5
-            : crowdSummary(a.id, store.reports, Date.now(), store.crowd[a.id]).level!) -
-          (crowdSummary(b.id, store.reports, Date.now(), store.crowd[b.id]).stale
-            ? 5
-            : crowdSummary(b.id, store.reports, Date.now(), store.crowd[b.id]).level!),
-    );
+  const [selectedLevels, setSelectedLevels] = useState<number[]>([]);
+  const allCrowds = selectedLevels.length === 0;
+  const sortOptions = { distance: "Nearest", quietest: "Quietest", crowded: "Most crowded" };
+  // Nearby helps pick a place (closest first); Saved checks on your spots (busiest first).
+  const [sort, setSort] = useState<keyof typeof sortOptions>(savedOnly ? "crowded" : "distance");
+  const [sortOpen, setSortOpen] = useState(false);
+  // Saved only: an optional distance limit (null = any distance) and its filter sheet.
+  const [maxDistance, setMaxDistance] = useState<number | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilters = selectedLevels.length + (maxDistance === null ? 0 : 1);
+  const clearFilters = () => {
+    setSelectedLevels([]);
+    setMaxDistance(null);
+  };
+  const showSort = desktop || mode === "List";
+  const title = savedOnly ? "Saved Spots" : "Nearby Tonight";
+  const sourceVenues = savedOnly
+    ? store.venues.filter((venue) => store.saved.includes(venue.id))
+    : store.venues;
+  const now = Date.now();
+  const rated = sourceVenues.map((venue) => {
+    const shown = crowdNow(venue.id, store.reports, now, store.crowd[venue.id]);
+    return {
+      venue,
+      distance: distanceMiles(venue, store.origin),
+      // A finer number than the level, so "Busy–Packed" sorts above "Busy".
+      level: shown.value,
+      range: shown.low === null || shown.high === null ? null : { low: shown.low, high: shown.high },
+    };
+  });
+  // Nearby keeps to the search radius. Saved shows every bookmark unless the
+  // person picks a distance in Filters, so saved spots never vanish when they travel.
+  const passes = (
+    { distance, level, range }: (typeof rated)[number],
+    crowdLevels: number[],
+    distanceLimit: number | null,
+  ) =>
+    (savedOnly
+      ? distanceLimit === null || distance <= distanceLimit
+      : distance <= store.radius) &&
+    (crowdLevels.length === 0 ||
+      (level !== null &&
+        crowdLevels.some(
+          (selected) => selected >= (range?.low ?? level) && selected <= (range?.high ?? level),
+        )));
+  const countMatching = (crowdLevels: number[], distanceLimit: number | null) =>
+    rated.filter((v) => passes(v, crowdLevels, distanceLimit)).length;
+  const venues = rated
+    .filter((v) => passes(v, selectedLevels, maxDistance))
+    .sort((a, b) => {
+      // On Saved, spots with no recent reports always go last.
+      if (savedOnly && (a.level === null) !== (b.level === null)) return a.level === null ? 1 : -1;
+      if (sort === "distance" || a.level === b.level) return a.distance - b.distance;
+      if (a.level === null) return 1;
+      if (b.level === null) return -1;
+      return sort === "crowded" ? b.level - a.level : a.level - b.level;
+    })
+    .map(({ venue }) => venue);
+  // Nearby: the busiest spots in the current results (Busy or more), up to five.
+  const popping = savedOnly
+    ? []
+    : rated
+        .filter((v) => passes(v, selectedLevels, maxDistance) && v.level !== null && v.level >= 1.75)
+        .sort((a, b) => b.level! - a.level! || a.distance - b.distance)
+        .slice(0, 5)
+        .map(({ venue }) => venue);
+  const { scrollProps, onTitleLayout } = useScrollTitle(title);
   return (
     <ScrollView
+      {...scrollProps}
       style={s.screen}
-      contentContainerStyle={[s.page, compact && { paddingTop: 8 }]}
+      contentContainerStyle={[
+        s.page,
+        compact && { paddingTop: 8 },
+        !desktop && mode === "List" && { paddingBottom: 16 },
+      ]}
       refreshControl={
         <RefreshControl
           refreshing={store.refreshing}
@@ -508,94 +764,45 @@ function Nearby(): React.JSX.Element {
         />
       }
     >
-      {!compact && (
-        <View style={s.locationLine}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => store.setLocationSheet(true)}
-            style={s.locationButton}
-          >
-            <MapPin size={17} color={c.accent} strokeWidth={1.8} />
-            <Copy style={s.locationText}>
-              {store.origin === collegePark
-                ? "College Park, MD"
-                : "Near your location"}
-            </Copy>
-            <ChevronDown size={15} color={c.muted} />
-          </Pressable>
-          <Copy style={s.small}>
-            Within {store.radius} {store.radius === 1 ? "mile" : "miles"}
-          </Copy>
-        </View>
-      )}
-      <View style={[s.pageHeading, compact && { marginBottom: 8 }]}>
+      <View onLayout={onTitleLayout} style={[s.pageHeading, compact && { marginBottom: 8 }]}>
         <View style={{ flex: 1 }}>
           <Copy
             accessibilityRole="header"
             style={[s.title, compact && { fontSize: 22, lineHeight: 30 }]}
           >
-            Nearby tonight
+            {title}
+            {savedOnly && sourceVenues.length > 0 && (
+              // Plain Text so it keeps the title's size; Copy would reset it.
+              <Text style={{ color: c.muted, fontFamily: f.semibold }}>
+                {` · ${sourceVenues.length}`}
+              </Text>
+            )}
           </Copy>
-          {!compact && (
-            <Copy style={s.subtitle}>See the scene before you head out.</Copy>
-          )}
         </View>
-        <IconButton
-          icon={Search}
-          label="Search bars"
-          onPress={() => nav.navigate("Search")}
-        />
       </View>
       {!compact && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => nav.navigate("Search")}
+          onPress={() => nav.navigate("Search", savedOnly ? { savedOnly: true } : undefined)}
           style={({ pressed }) => [s.searchBar, pressed && s.pressed]}
         >
           <Search size={19} color={c.muted} strokeWidth={1.7} />
           <Copy style={s.searchPlaceholder} numberOfLines={1}>
-            Search bars and neighborhoods
+            Bar, neighborhood, or street
           </Copy>
         </Pressable>
       )}
-      <View style={[s.controls, compact && { marginBottom: 8 }]}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.filters}
-        >
-          {[
-            { name: "All crowds", value: null },
-            ...levels.map((l, value) => ({ name: l.name, value })),
-          ].map((item) => (
-            <Pressable
-              key={item.name}
-              accessibilityRole="button"
-              accessibilityState={{ selected: filter === item.value }}
-              onPress={() => setFilter(item.value)}
-              style={({ pressed }) => [
-                s.filter,
-                filter === item.value && s.filterSelected,
-                pressed && { opacity: 0.75 },
-              ]}
-            >
-              <Copy
-                style={[
-                  s.filterText,
-                  filter === item.value && { color: c.white },
-                ]}
-              >
-                {item.name}
-              </Copy>
-            </Pressable>
-          ))}
-        </ScrollView>
-        <IconButton
-          icon={Settings2}
-          label="Set search area and radius"
-          onPress={() => store.setLocationSheet(true)}
-        />
-      </View>
+      {!savedOnly && (
+        <View style={[s.controls, compact && { marginBottom: 8 }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={s.filters}
+          >
+            <CrowdChips selected={selectedLevels} setSelected={setSelectedLevels} />
+          </ScrollView>
+        </View>
+      )}
       {store.error ? (
         <View style={s.errorBanner}>
           <Info color={c.packed} size={18} />
@@ -610,52 +817,122 @@ function Nearby(): React.JSX.Element {
           </Pressable>
         </View>
       ) : null}
-      <View style={s.resultsHeader}>
-        <Copy style={[s.sectionTitle, { fontSize: 14 }]}>
-          {venues.length} nearby {venues.length === 1 ? "spot" : "spots"}
-        </Copy>
-        <View style={s.resultActions}>
+      <View style={[s.resultsHeader, s.nearbyControls]}>
+        <View style={[s.locationBlock, savedOnly && s.savedControls]}>
+          {savedOnly ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                activeFilters ? `Filters, ${activeFilters} on` : "Filters"
+              }
+              onPress={() => {
+                setFiltersOpen(true);
+                setSortOpen(false);
+              }}
+              style={({ pressed }) => [
+                s.filter,
+                activeFilters > 0 && { borderColor: c.accent },
+                pressed && s.pressed,
+              ]}
+            >
+              <Settings2 size={17} color={c.accent} />
+              <Copy style={s.filterText}>Filters</Copy>
+              {activeFilters > 0 && (
+                <View style={s.filterCount}>
+                  <Copy style={s.filterCountText}>{activeFilters}</Copy>
+                </View>
+              )}
+            </Pressable>
+          ) : (
+          <View style={s.locationControls}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setSort(sort === "distance" ? "crowd" : "distance")}
-            style={s.sortButton}
+            accessibilityLabel="Change search area"
+            onPress={() => store.setLocationSheet(true)}
+            style={s.locationButton}
           >
-            <Copy style={s.small}>
-              {sort === "distance"
-                ? desktop
-                  ? "Nearest first"
-                  : "Nearest"
-                : desktop
-                  ? "Quietest first"
-                  : "Quietest"}
+            <MapPin size={17} color={c.accent} strokeWidth={1.8} />
+            <Copy style={s.locationText} numberOfLines={1}>
+              {store.origin === collegePark
+                ? "College Park, MD"
+                : "Near your location"}
             </Copy>
-            <ChevronDown size={14} color={c.muted} />
-          </Pressable>
-          {!desktop && (
-            <View style={s.segment}>
-              {["List", "Map"].map((item) => {
-                const Icon = item === "List" ? List : MapIcon;
-                return (
-                  <Pressable
-                    key={item}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: mode === item }}
-                    onPress={() => setMode(item)}
-                    style={[s.segmentItem, mode === item && s.segmentActive]}
-                  >
-                    <Icon size={15} color={mode === item ? c.ink : c.muted} />
-                    <Copy
-                      style={[s.segmentText, mode === item && { color: c.ink }]}
-                    >
-                      {item}
-                    </Copy>
-                  </Pressable>
-                );
-              })}
-            </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open location filters"
+              onPress={() => store.setLocationSheet(true)}
+              style={({ pressed }) => [s.locationFilterButton, pressed && s.pressed]}
+            >
+              {({ pressed }) => <Settings2 size={20} color={pressed ? c.ink : c.muted} />}
+            </Pressable>
+          </View>
+          )}
+          {showSort && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Sort venues: ${sortOptions[sort]}`}
+              accessibilityState={{ expanded: sortOpen }}
+              onPress={() => setSortOpen((open) => !open)}
+              style={[s.sortButton, savedOnly && { marginTop: 0, alignSelf: "center" }]}
+            >
+              <Copy style={s.small}>{sortOptions[sort]}</Copy>
+              <ChevronDown size={14} color={c.muted} />
+            </Pressable>
           )}
         </View>
+        {!desktop && (
+          <View style={s.segment}>
+            {["List", "Map"].map((item) => {
+              const Icon = item === "List" ? List : MapIcon;
+              const selected = mode === item;
+              const foreground = selected ? c.white : c.ink;
+              return (
+                <Pressable
+                  key={item}
+                  accessibilityRole="button"
+                  accessibilityLabel={item}
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    setMode(item);
+                    setSortOpen(false);
+                  }}
+                  style={[s.segmentItem, selected && s.filterSelected]}
+                >
+                  <Icon size={15} color={foreground} />
+                  <Copy style={[s.segmentText, { color: foreground }]}>
+                    {item}
+                  </Copy>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
       </View>
+      {showSort && sortOpen && (
+        <View style={s.sortMenu}>
+          {(Object.keys(sortOptions) as (keyof typeof sortOptions)[]).map((option, index) => (
+            <Pressable
+              key={option}
+              accessibilityRole="button"
+              accessibilityState={{ selected: option === sort }}
+              onPress={() => {
+                setSort(option);
+                setSortOpen(false);
+              }}
+              style={({ pressed }) => [
+                s.sortOption,
+                index > 0 && s.sortOptionDivider,
+                option === sort && s.sortOptionSelected,
+                pressed && s.pressed,
+              ]}
+            >
+              <Copy style={s.factValue}>{sortOptions[option]}</Copy>
+              {option === sort && <Check size={16} color={c.accent} />}
+            </Pressable>
+          ))}
+        </View>
+      )}
       {!store.ready ? (
         <View style={s.empty}>
           <ActivityIndicator color={c.accent} />
@@ -667,49 +944,47 @@ function Nearby(): React.JSX.Element {
         >
           {(desktop || mode === "List") && (
             <View style={s.listColumn}>
+              {popping.length > 0 && <PoppingNow venues={popping} />}
               {venues.length ? (
-                venues.map((v) => <VenueRow key={v.id} venue={v} />)
+                venues.map((v) =>
+                  savedOnly ? (
+                    <VenueRow key={v.id} venue={v} checkIn />
+                  ) : (
+                    <VenueRow key={v.id} venue={v} canSave />
+                  ),
+                )
+              ) : savedOnly && sourceVenues.length === 0 ? (
+                <Empty
+                  icon={Bookmark}
+                  title="Keep a few good spots close"
+                  detail="Tap the bookmark on a venue to save it here."
+                  action="Explore nearby"
+                  onPress={() => nav.navigate("Nearby")}
+                />
+              ) : savedOnly ? (
+                <Empty
+                  icon={Settings2}
+                  title="No saved spots match"
+                  detail="None of your saved spots fit these filters."
+                  action="Clear filters"
+                  onPress={clearFilters}
+                />
               ) : (
                 <Empty
                   icon={Search}
                   title="No spots here yet"
                   detail={
-                    filter !== null
+                    !allCrowds
                       ? "Try another crowd level or widen your search area."
                       : "Widen your search area to see more venues."
                   }
                   action="Reset filters"
                   onPress={() => {
-                    setFilter(null);
+                    setSelectedLevels([]);
                     store.setRadius(5);
                   }}
                 />
               )}
-              <View style={s.reportPrompt}>
-                <View style={s.promptIcon}>
-                  <Users size={22} color={c.accent} strokeWidth={1.7} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Copy style={s.promptTitle}>Out right now?</Copy>
-                  <Copy style={s.small}>
-                    A quick report helps the next person.
-                  </Copy>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => store.openReport()}
-                  style={s.promptAction}
-                >
-                  <Copy style={s.link}>Report</Copy>
-                  <ArrowUpRight size={17} color={c.accent} />
-                </Pressable>
-              </View>
-              <View style={s.footnote}>
-                <ShieldCheck size={14} color={c.muted} />
-                <Copy style={s.small}>
-                  Community reports. Things can change quickly.
-                </Copy>
-              </View>
             </View>
           )}
           {(desktop || mode === "Map") && (
@@ -730,9 +1005,11 @@ function Nearby(): React.JSX.Element {
                 <View pointerEvents="none" style={s.mapLabel}>
                   <MapPin size={14} color={c.accent} />
                   <Copy style={s.mapLabelText}>
-                    {store.origin === collegePark
-                      ? "College Park"
-                      : "Your search area"}
+                    {savedOnly
+                      ? "Your saved spots"
+                      : store.origin === collegePark
+                        ? "College Park"
+                        : "Your search area"}
                   </Copy>
                 </View>
               </View>
@@ -753,7 +1030,187 @@ function Nearby(): React.JSX.Element {
           )}
         </View>
       )}
+      {savedOnly && (
+        <SavedFilters
+          visible={filtersOpen}
+          onClose={() => setFiltersOpen(false)}
+          crowdLevels={selectedLevels}
+          distanceLimit={maxDistance}
+          countMatching={countMatching}
+          apply={(crowdLevels, distanceLimit) => {
+            setSelectedLevels(crowdLevels);
+            setMaxDistance(distanceLimit);
+            setFiltersOpen(false);
+          }}
+        />
+      )}
     </ScrollView>
+  );
+}
+// A filled pink flame with a brighter yellow-orange core.
+function FlameMark(): React.JSX.Element {
+  return (
+    <View style={s.flame} accessible={false}>
+      <Flame size={20} color={c.cta} fill={c.cta} strokeWidth={1.6} />
+      <View style={s.flameCore}>
+        <Flame size={10} color={c.flameCore} fill={c.flameCore} strokeWidth={1} />
+      </View>
+    </View>
+  );
+}
+// Nearby only: a sideways row of the busiest spots, above the full list.
+function PoppingNow({ venues }: { venues: Venue[] }): React.JSX.Element {
+  const nav = useNavigation<any>();
+  const { reports, crowd } = useStore();
+  return (
+    <View style={s.popping}>
+      <View style={s.poppingHeading}>
+        <FlameMark />
+        <Copy accessibilityRole="header" style={s.sectionTitle}>
+          Poppin right now
+        </Copy>
+      </View>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: 12, paddingRight: 4 }}
+      >
+        {venues.map((venue) => {
+          const shown = crowdNow(venue.id, reports, Date.now(), crowd[venue.id]);
+          return (
+            <Pressable
+              key={venue.id}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${venue.name}, ${shown.label}`}
+              onPress={() => nav.navigate("Venue", { id: venue.id })}
+              style={({ pressed }) => [s.poppingCard, pressed && { opacity: 0.75 }]}
+            >
+              <VenuePhoto venue={venue} style={s.poppingPhoto} />
+              <View style={{ padding: 10, gap: 4 }}>
+                <Copy style={s.poppingName} numberOfLines={1}>
+                  {venue.name}
+                </Copy>
+                <Crowd venueId={venue.id} alignLeft />
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+// "All crowds" plus one chip per level. Levels add up; "All crowds" clears them.
+function CrowdChips({
+  selected,
+  setSelected,
+}: {
+  selected: number[];
+  setSelected: (levels: number[]) => void;
+}): React.JSX.Element {
+  return (
+    <>
+      {[
+        { name: "All crowds", value: null },
+        ...levels.map((l, value) => ({ name: l.name, value })),
+      ].map(({ name, value }) => {
+        const on = value === null ? selected.length === 0 : selected.includes(value);
+        return (
+          <Pressable
+            key={name}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            onPress={() =>
+              setSelected(
+                value === null
+                  ? []
+                  : selected.includes(value)
+                    ? selected.filter((level) => level !== value)
+                    : [...selected, value],
+              )
+            }
+            style={({ pressed }) => [
+              s.filter,
+              on && s.filterSelected,
+              pressed && { opacity: 0.75 },
+            ]}
+          >
+            <Copy style={[s.filterText, on && { color: c.white }]}>{name}</Copy>
+            {on && value !== null && <Check size={14} color={c.white} />}
+          </Pressable>
+        );
+      })}
+    </>
+  );
+}
+// Saved's crowd and distance filters. Choices are a draft until "Show" is tapped.
+function SavedFilters({
+  visible,
+  onClose,
+  crowdLevels,
+  distanceLimit,
+  countMatching,
+  apply,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  crowdLevels: number[];
+  distanceLimit: number | null;
+  countMatching: (crowdLevels: number[], distanceLimit: number | null) => number;
+  apply: (crowdLevels: number[], distanceLimit: number | null) => void;
+}): React.JSX.Element {
+  const [draftLevels, setDraftLevels] = useState(crowdLevels);
+  const [draftDistance, setDraftDistance] = useState(distanceLimit);
+  useEffect(() => {
+    if (!visible) return;
+    setDraftLevels(crowdLevels);
+    setDraftDistance(distanceLimit);
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  const count = countMatching(draftLevels, draftDistance);
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Filter saved spots">
+      <Copy style={[s.sectionTitle, { marginBottom: 12 }]}>Crowd</Copy>
+      <View style={[s.filters, { flexDirection: "row", flexWrap: "wrap", marginBottom: 28 }]}>
+        <CrowdChips selected={draftLevels} setSelected={setDraftLevels} />
+      </View>
+      <Copy style={[s.sectionTitle, { marginBottom: 12 }]}>Distance</Copy>
+      <View style={s.waitOptions}>
+        {[null, 1, 2, 5, 10].map((miles) => (
+          <Pressable
+            key={String(miles)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: draftDistance === miles }}
+            onPress={() => setDraftDistance(miles)}
+            style={[
+              s.waitOption,
+              { flexGrow: 1 },
+              draftDistance === miles && {
+                borderColor: c.accent,
+                backgroundColor: c.accentLight,
+              },
+            ]}
+          >
+            <Copy style={[s.factValue, { textAlign: "center" }]}>
+              {miles === null ? "Any" : `${miles} mi`}
+            </Copy>
+          </Pressable>
+        ))}
+      </View>
+      <View style={{ gap: 12 }}>
+        <Button onPress={() => apply(draftLevels, draftDistance)}>
+          {count === 1 ? "Show 1 spot" : `Show ${count} spots`}
+        </Button>
+        <Button
+          outline
+          disabled={draftLevels.length === 0 && draftDistance === null}
+          onPress={() => {
+            setDraftLevels([]);
+            setDraftDistance(null);
+          }}
+        >
+          Clear all
+        </Button>
+      </View>
+    </Sheet>
   );
 }
 function Empty({
@@ -801,7 +1258,7 @@ function VenueSearchBar({ query, setQuery, autoFocus = false, label = "Search ve
   const input = useRef<TextInput>(null);
   return (
     <View style={s.searchBar}>
-      <Search size={20} color={c.muted} />
+      <Search size={19} color={c.muted} strokeWidth={1.7} />
       <TextInput
         ref={input}
         autoFocus={autoFocus}
@@ -809,7 +1266,7 @@ function VenueSearchBar({ query, setQuery, autoFocus = false, label = "Search ve
         value={query}
         onChangeText={setQuery}
         placeholder="Bar, neighborhood, or street"
-        placeholderTextColor={c.muted}
+        placeholderTextColor={c.placeholder}
         style={s.searchInput}
         returnKeyType="search"
         autoCorrect={false}
@@ -828,83 +1285,33 @@ function VenueSearchBar({ query, setQuery, autoFocus = false, label = "Search ve
   );
 }
 
-function Saved(): React.JSX.Element {
-  const store = useStore();
-  const nav = useNavigation<any>();
-  const [query, setQuery] = useState("");
-  const venues = store.venues.filter((v) => store.saved.includes(v.id));
-  const results = venues.filter((v) => matchesVenue(v, query));
-  const searching = Boolean(query.trim());
-  return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={s.screen} contentContainerStyle={s.page}>
-      <View style={s.pageHeading}>
-        <View style={{ flex: 1 }}>
-          <Copy style={s.title}>Saved spots</Copy>
-          <Copy style={s.subtitle}>
-            Saved spots. A fresh look at the crowd.
-          </Copy>
-        </View>
-        <Bookmark size={25} color={c.accent} strokeWidth={1.6} />
-      </View>
-      <VenueSearchBar query={query} setQuery={setQuery} label="Search saved venues" />
-      <View style={s.resultsHeader}>
-        <Copy style={s.sectionTitle}>
-          {searching
-            ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
-            : `${venues.length} saved ${venues.length === 1 ? "spot" : "spots"}`}
-        </Copy>
-      </View>
-      {results.length ? (
-        results.map((v) => <VenueRow key={v.id} venue={v} />)
-      ) : searching && venues.length ? (
-        <Empty icon={Search} title="No matching saved spots" detail="Try another venue name or street." />
-      ) : (
-        <Empty
-          icon={Bookmark}
-          title="Keep a few good spots close"
-          detail="Tap the bookmark on a venue to find it here, with its latest crowd report."
-          action="Explore nearby"
-          onPress={() => nav.navigate("Nearby")}
-        />
-      )}
-    </ScrollView>
-  );
-}
-function BackHeader({ title }: { title: string }): React.JSX.Element {
-  const nav = useNavigation<any>();
-  return (
-    <View style={s.backHeader}>
-      <IconButton
-        icon={ArrowLeft}
-        label="Go back"
-        onPress={() => (nav.canGoBack() ? nav.goBack() : nav.navigate("Main"))}
-      />
-      <Copy style={s.backTitle}>{title}</Copy>
-      <View style={{ width: 44 }} />
-    </View>
-  );
-}
-function SearchScreen(): React.JSX.Element {
+function SearchScreen({ route }: { route: { params?: Routes["Search"] } }): React.JSX.Element {
   const store = useStore();
   const [query, setQuery] = useState("");
+  const savedOnly = route.params?.savedOnly === true;
   const results = store.venues
-    .filter((v) => matchesVenue(v, query))
+    .filter((v) => (!savedOnly || store.saved.includes(v.id)) && matchesVenue(v, query))
     .sort(
       (a, b) => distanceMiles(a, store.origin) - distanceMiles(b, store.origin),
     );
   return (
-    <View style={s.screen}>
-      <BackHeader title="Search" />
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
       <ScrollView
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScrollProps}
+        keyboardDismissMode="on-drag"
         contentContainerStyle={s.page}
       >
-        <VenueSearchBar query={query} setQuery={setQuery} autoFocus />
+        <VenueSearchBar
+          query={query}
+          setQuery={setQuery}
+          autoFocus
+          label={savedOnly ? "Search saved venues" : "Search venues"}
+        />
         <View style={s.resultsHeader}>
           <Copy style={s.sectionTitle}>
             {query
               ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
-              : "Around College Park"}
+              : savedOnly ? "Saved spots" : "Around College Park"}
           </Copy>
         </View>
         {results.length ? (
@@ -917,7 +1324,7 @@ function SearchScreen(): React.JSX.Element {
           />
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 // Everything is drawn inside one SVG sized to the real width, so labels sit exactly
@@ -930,7 +1337,8 @@ function Trend({ reports }: { reports: Report[] }): React.JSX.Element {
   const buckets = crowdTrendBuckets(reports);
   const plotLeft = TREND_LABEL_COLUMN;
   const plotRight = width - 8;
-  const spacing = (plotRight - plotLeft - 32) / 4;
+  const last = buckets.length - 1;
+  const spacing = (plotRight - plotLeft - 32) / last;
   const bucketX = (i: number) => plotLeft + 16 + i * spacing;
   const points = buckets.flatMap((value, i) =>
     value === null ? [] : [{ x: bucketX(i), y: 105 - value * 27, bucket: i }],
@@ -987,8 +1395,8 @@ function Trend({ reports }: { reports: Report[] }): React.JSX.Element {
         ))}
         {[
           { text: "1 hr ago", i: 0 },
-          { text: "30 min ago", i: 2 },
-          { text: "Now", i: 4 },
+          { text: "30 min ago", i: last / 2 },
+          { text: "Now", i: last },
         ].map(({ text, i }) => (
           <SvgText
             key={text}
@@ -1015,7 +1423,7 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
           {r.mine
             ? "Your report"
             : API_URL
-              ? "Community member"
+              ? r.authorRole ?? "Community member"
               : "Sample community member"}
         </Copy>
         <Copy style={s.small}>
@@ -1033,15 +1441,110 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
     </View>
   );
 }
+// Staff and admins: add a venue, or find one to edit.
+function ManageVenuesScreen(): React.JSX.Element {
+  const store = useStore();
+  const nav = useNavigation<any>();
+  const [query, setQuery] = useState("");
+  if (!store.isStaff)
+    return (
+      <View style={s.screen}>
+        <Empty
+          icon={Building2}
+          title="Staff only"
+          detail="Sign in with a staff or admin account to add and edit venues."
+        />
+      </View>
+    );
+  const results = store.venues.filter((v) => matchesVenue(v, query));
+  return (
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
+      <ScrollView
+        {...keyboardScrollProps}
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={[s.page, { maxWidth: 760 }]}
+      >
+        <Button icon={Plus} onPress={() => nav.navigate("VenueEditor")}>
+          Add a venue
+        </Button>
+        <View style={{ marginTop: 24 }}>
+          <VenueSearchBar query={query} setQuery={setQuery} label="Search venues to edit" />
+        </View>
+        <Copy style={[s.sectionTitle, { marginTop: 20 }]}>
+          {query
+            ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
+            : `All venues · ${store.venues.length}`}
+        </Copy>
+        {results.map((v) => (
+          <Pressable
+            key={v.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${v.name}`}
+            onPress={() => nav.navigate("VenueEditor", { id: v.id })}
+            style={({ pressed }) => [s.manageRow, pressed && s.pressed]}
+          >
+            <View style={{ flex: 1 }}>
+              <Copy style={s.factValue}>{v.name}</Copy>
+              <Copy style={s.small}>
+                {v.address}, {v.city}
+              </Copy>
+            </View>
+            <Pencil size={18} color={c.accent} />
+          </Pressable>
+        ))}
+        {!results.length && (
+          <Empty
+            icon={Search}
+            title="No matching venues"
+            detail="Try another name or street, or add it as a new venue."
+          />
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+function VenueEditorScreen({ route }: { route: { params?: Routes["VenueEditor"] } }): React.JSX.Element {
+  const store = useStore();
+  const nav = useNavigation<any>();
+  const id = route.params?.id;
+  if (!store.isStaff || !store.account)
+    return (
+      <View style={s.screen}>
+        <Empty
+          icon={Building2}
+          title="Staff only"
+          detail="Sign in with a staff or admin account to add and edit venues."
+        />
+      </View>
+    );
+  return (
+    <VenueEditor
+      key={id ?? "new"}
+      id={id}
+      token={store.account.token}
+      onSaved={async (venueId, created) => {
+        // Reload first so the venue page has the new details (or the new venue) to show.
+        await store.refresh();
+        store.toast(created ? "Venue added" : "Changes saved");
+        // A new venue opens its page; an edit goes back to where it was opened from.
+        if (created) nav.replace("Venue", { id: venueId });
+        else if (nav.canGoBack()) nav.goBack();
+        else nav.replace("Venue", { id: venueId });
+      }}
+    />
+  );
+}
 function VenueDetail({ route }: any): React.JSX.Element {
   const store = useStore();
+  const nav = useNavigation<any>();
   const venue = store.venues.find((v) => v.id === route.params.id);
   const { width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
+  const [visibleReportCount, setVisibleReportCount] = useState(3);
+  useEffect(() => setVisibleReportCount(3), [route.params.id]);
   if (!venue)
     return (
       <View style={s.screen}>
-        <BackHeader title="Venue" />
         <Empty
           icon={MapPin}
           title="Venue not found"
@@ -1049,7 +1552,13 @@ function VenueDetail({ route }: any): React.JSX.Element {
         />
       </View>
     );
-  const summary = crowdSummary(venue.id, store.reports, Date.now(), store.crowd[venue.id]);
+  const now = Date.now();
+  const summary = crowdSummary(venue.id, store.reports, now, store.crowd[venue.id]);
+  const latestReports = summary.recent.filter((report) => Date.parse(report.createdAt) <= now);
+  const recentLevelCounts = levels.map((level, index) => ({
+    name: level.name,
+    count: summary.recent.filter((report) => report.level === index).length,
+  })).filter(({ count }) => count > 0);
   const saved = store.saved.includes(venue.id);
   const distance = distanceMiles(venue, store.origin);
   const venueReports = store.reports
@@ -1058,7 +1567,6 @@ function VenueDetail({ route }: any): React.JSX.Element {
   const twoColumns = Platform.OS !== "web" && width >= 900;
   return (
     <View style={s.screen}>
-      <BackHeader title="Venue details" />
       <ScrollView
         contentContainerStyle={[s.detailPage, { paddingBottom: 108 + bottom }]}
       >
@@ -1086,48 +1594,48 @@ function VenueDetail({ route }: any): React.JSX.Element {
               <View style={{ flex: 1 }}>
                 <Copy style={s.detailTitle}>{venue.name}</Copy>
                 <Copy style={s.meta}>
-                  {venue.kind} · {distance.toFixed(1)} mi away
+                  {distance.toFixed(1)} mi away
                 </Copy>
               </View>
-              <IconButton
-                icon={Bookmark}
-                label={saved ? "Unsave venue" : "Save venue"}
-                active={saved}
-                onPress={() => void store.toggleSave(venue.id)}
-              />
+              <SavedMark saved={saved} />
+            </View>
+            <View style={s.venueActions}>
+              <SaveVenueButton venueId={venue.id} />
+              {store.isStaff && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => nav.navigate("VenueEditor", { id: venue.id })}
+                  style={({ pressed }) => [s.editVenueButton, pressed && s.pressed]}
+                >
+                  <Pencil size={16} color={c.accent} strokeWidth={1.8} />
+                  <Copy style={s.editVenueText}>Edit venue</Copy>
+                </Pressable>
+              )}
             </View>
             <View style={s.detailCrowd}>
               <View>
-                <Copy style={s.meta}>The crowd right now</Copy>
                 <Crowd venueId={venue.id} large />
                 <Copy style={[s.meta, { marginTop: 10 }]}>
                   {summary.stale
                     ? summary.latest
                       ? "No recent reports for this venue."
                       : "Be the first to report the crowd."
-                    : "Based on the past hour of crowd reports."}
+                    : "Based on the past 30 minutes of crowd reports"}
                 </Copy>
               </View>
               <View style={s.crowdContext}>
-                <View style={s.contextLine}>
-                  <Clock3 size={15} color={c.muted} />
-                  <Copy style={s.small}>{ageLabel(summary.age)}</Copy>
-                </View>
-                <View style={s.contextLine}>
+                <View style={s.crowdReportCounts}>
                   <Users size={15} color={c.muted} />
-                  <Copy style={s.small}>
-                    {summary.total > 1
-                      ? `${summary.agreeing} of ${summary.total} agree`
-                      : summary.total === 1
-                        ? "1 recent report"
-                        : "No recent reports"}
-                  </Copy>
+                  <View style={s.crowdReportCountLines}>
+                    {recentLevelCounts.length ? (
+                      recentLevelCounts.map(({ name, count }) => (
+                        <Copy key={name} style={s.small}>{count} reported {name}</Copy>
+                      ))
+                    ) : (
+                      <Copy style={s.small}>No recent reports</Copy>
+                    )}
+                  </View>
                 </View>
-                <Copy style={[s.tiny, { maxWidth: 150, textAlign: "right" }]}>
-                  {summary.total > 1
-                    ? "Reported in the last 30 min"
-                    : "A new report would help"}
-                </Copy>
               </View>
             </View>
             <View style={s.detailFacts}>
@@ -1160,12 +1668,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
             </View>
             <View style={s.detailSection}>
               <Copy style={s.sectionTitle}>Recent crowd trend</Copy>
-              <Copy style={[s.small, { marginTop: 4 }]}>
-                Based on reports from the past hour
-              </Copy>
-              {venueReports.some(
-                (r) => Date.now() - Date.parse(r.createdAt) <= 3600000,
-              ) ? (
+              {summary.recent.length > 0 ? (
                 <>
                   <Trend reports={venueReports} />
                   <Copy style={s.tiny}>
@@ -1197,7 +1700,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
               <View style={[s.contextLine, { marginTop: 16 }]}>
                 <Clock3 color={c.accent} size={20} />
                 <Copy style={s.factValue}>
-                  {venue.hours ?? "Hours not listed"}
+                  {hoursLabel(venue.hours)}
                 </Copy>
               </View>
               <View style={s.miniMap}>
@@ -1226,13 +1729,32 @@ function VenueDetail({ route }: any): React.JSX.Element {
             </View>
             <View style={s.detailSection}>
               <Copy style={s.sectionTitle}>Latest reports</Copy>
-              {venueReports.slice(0, 3).map((r) => (
+              {latestReports.slice(0, visibleReportCount).map((r) => (
                 <RecentReport key={r.id} report={r} />
               ))}
-              {!venueReports.length && (
+              {!latestReports.length && (
                 <Copy style={[s.meta, { marginTop: 16 }]}>
-                  No reports yet. Share what you’re seeing.
+                  No reports in the past 30 minutes.
                 </Copy>
+              )}
+              {latestReports.length > visibleReportCount && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleReportCount((count) => count + 10)}
+                  style={({ pressed }) => [s.passwordToggle, pressed && s.pressed]}
+                >
+                  <ChevronDown size={18} color={c.accent} />
+                  <Copy style={s.passwordToggleText}>Show more reports</Copy>
+                </Pressable>
+              )}
+              {visibleReportCount > 3 && latestReports.length > 3 && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleReportCount(3)}
+                  style={({ pressed }) => [s.passwordToggle, pressed && s.pressed]}
+                >
+                  <Copy style={s.passwordToggleText}>Show fewer reports</Copy>
+                </Pressable>
               )}
             </View>
             {!API_URL && (
@@ -1263,6 +1785,8 @@ function VenueDetail({ route }: any): React.JSX.Element {
 function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" } } }): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
+  // No page title here: once the name scrolls away, the top bar shows "Your Profile".
+  const profileScroll = useScrollTitle(store.account ? "Your Profile" : null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -1272,13 +1796,22 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const [about, setAbout] = useState(false);
   const auth = route.params?.auth;
   const token = store.account?.token;
+  // Ask again each visit, so a role changed in the Django admin shows up.
+  const { refreshRole } = store;
+  useFocusEffect(
+    useCallback(() => {
+      refreshRole();
+    }, [refreshRole]),
+  );
   const [history, setHistory] = useState<Report[] | null>(null);
+  const [totalReports, setTotalReports] = useState<number | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [visibleReportCount, setVisibleReportCount] = useState(3);
   useEffect(() => setVisibleReportCount(3), [token]);
   useFocusEffect(
     useCallback(() => {
       setHistory(null);
+      setTotalReports(null);
       setHistoryError(false);
       if (!API_URL || !token) return;
 
@@ -1286,14 +1819,17 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       let timer: ReturnType<typeof setTimeout> | undefined;
       async function refreshHistory() {
         try {
-          const reports: Report[] = await request("/reports/mine/", {}, token);
+          const { reports, total }: { reports: Report[]; total: number } =
+            await request("/reports/mine/?include_total=1", {}, token);
           if (active) {
             setHistory(reports);
+            setTotalReports(total);
             setHistoryError(false);
           }
         } catch {
           if (active) {
             setHistory(null);
+            setTotalReports(null);
             setHistoryError(true);
           }
         } finally {
@@ -1325,39 +1861,34 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
           store.toast("Account created. Sign in to continue.");
         }}
         back={() => setRegister(false)}
+        setTopBar={store.setTopBar}
       />
     );
   const historyLimit = Math.min(history?.length ?? 0, 30);
   const recentReports = history?.slice(0, Math.min(visibleReportCount, historyLimit)) ?? [];
   const nextReportCount = Math.min(10, historyLimit - recentReports.length);
   return (
+    <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={s.screen}>
     <ScrollView
-      keyboardShouldPersistTaps="handled"
+      {...profileScroll.scrollProps}
+      {...keyboardScrollProps}
       style={s.screen}
-      contentContainerStyle={[s.page, { maxWidth: 760 }, !store.account && s.guestProfilePage]}
+      contentContainerStyle={[s.page, { maxWidth: 760 }]}
     >
-      {store.account && <View style={s.pageHeading}>
-        <View style={{ flex: 1 }}>
-          <Copy style={s.title}>Your profile</Copy>
-          <Copy style={s.subtitle}>
-            A few good spots. A little local knowledge.
-          </Copy>
-        </View>
-      </View>}
       {store.account && (
         <>
-          <View style={s.profileIdentity}>
+          <View onLayout={profileScroll.onTitleLayout} style={s.profileIdentity}>
             <View style={s.profileAvatar}>
               <UserRound size={30} color={c.accent} strokeWidth={1.4} />
             </View>
-            <View style={{ flex: 1 }}>
-              <Copy style={s.profileName}>
-                {store.account.first_name || store.account.username}
+            <Copy accessibilityRole="header" style={s.profileName}>
+              {store.account.first_name || store.account.username}
+            </Copy>
+            {store.role !== undefined && (
+              <Copy style={[s.meta, { textAlign: "center" }]}>
+                {store.role ?? "Community Member"}
               </Copy>
-              <Copy style={s.meta}>
-                Community member
-              </Copy>
-            </View>
+            )}
           </View>
           <View style={s.profileCounts}>
             <Pressable
@@ -1370,7 +1901,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
             </Pressable>
             <View style={s.countDivider} />
             <View style={s.countBlock}>
-              <Copy style={s.count}>{history?.length ?? "—"}</Copy>
+              <Copy style={s.count}>{totalReports ?? "—"}</Copy>
               <Copy style={s.meta}>Your reports</Copy>
             </View>
           </View>
@@ -1378,7 +1909,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       )}
       {!store.account && (
         <View style={s.guestAuth}>
-          <Copy accessibilityRole="header" style={s.title}>{API_URL ? "Sign in" : "Sample preview"}</Copy>
+          <Copy accessibilityRole="header" style={[s.title, { marginBottom: 12 }]}>{API_URL ? "Sign In" : "Sample Preview"}</Copy>
           {API_URL && (
             <View style={{ gap: 12 }}>
               <Copy style={s.factValue}>Username or email</Copy>
@@ -1393,24 +1924,24 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
                 keyboardType="email-address"
               />
               <Copy style={s.factValue}>Password</Copy>
-              <TextInput
-                accessibilityLabel="Password"
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry={!showPassword}
-                style={s.field}
-                autoComplete="current-password"
-              />
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setShowPassword((shown) => !shown)}
-                style={({ pressed }) => [s.passwordToggle, pressed && s.pressed]}
-              >
-                {showPassword ? <EyeOff size={18} color={c.accent} /> : <Eye size={18} color={c.accent} />}
-                <Copy style={s.passwordToggleText}>
-                  {showPassword ? "Hide password" : "Show password"}
-                </Copy>
-              </Pressable>
+              <View>
+                <TextInput
+                  accessibilityLabel="Password"
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry={!showPassword}
+                  style={[s.field, s.fieldWithEye]}
+                  autoComplete="current-password"
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+                  onPress={() => setShowPassword((shown) => !shown)}
+                  style={({ pressed }) => [s.eye, pressed && s.pressed]}
+                >
+                  {showPassword ? <EyeOff size={20} color={c.accent} /> : <Eye size={20} color={c.accent} />}
+                </Pressable>
+              </View>
               {error ? (
                 <Copy accessibilityRole="alert" style={{ color: c.packed }}>
                   {error}
@@ -1478,9 +2009,9 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
             ))
           ) : (
             <View style={{ paddingVertical: 24 }}>
-              <Copy style={s.meta}>Nothing to report yet.</Copy>
-              <Copy style={[s.small, { marginTop: 4 }]}>
-                Your updates will appear here after you share one.
+              <Copy style={s.meta}>No reports yet</Copy>
+              <Copy style={[s.meta, { marginTop: 4 }]}>
+                Your updates will appear here after you share one
               </Copy>
             </View>
           )}
@@ -1507,18 +2038,21 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
           )}
         </View>
       )}
+      {store.isStaff && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => nav.navigate("ManageVenues")}
+          style={({ pressed }) => [s.manageRow, pressed && s.pressed]}
+        >
+          <Building2 size={20} color={c.accent} />
+          <View style={{ flex: 1 }}>
+            <Copy style={s.factValue}>Manage venues</Copy>
+            <Copy style={s.small}>Add a venue or edit one</Copy>
+          </View>
+          <ChevronRight size={18} color={c.muted} />
+        </Pressable>
+      )}
       <View style={!store.account && s.guestFooter}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => store.setLocationSheet(true)}
-        style={store.account ? s.settingsRow : s.guestUtility}
-      >
-        <MapPin size={store.account ? 20 : 15} color={c.muted} />
-        <Copy style={store.account ? s.factValue : s.guestUtilityText}>Search area</Copy>
-        <View style={{ flex: 1 }} />
-        <Copy style={s.small}>{store.radius} mi</Copy>
-        <ChevronRight size={store.account ? 18 : 14} color={c.muted} />
-      </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: about }}
@@ -1544,24 +2078,25 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       {store.account && (
         <Button
           outline
-          style={{ marginTop: 24 }}
+          style={{ marginTop: 16 }}
           onPress={() => void store.signOut()}
         >
           Sign out
         </Button>
       )}
       {!API_URL && (
-        <View style={[s.sampleNote, { marginTop: 28 }]}>
+        <View style={[s.sampleNote, { marginTop: 12 }]}>
           <Info size={18} color={c.muted} />
           <Copy style={[s.small, { flex: 1 }]}>
             Sample preview. Account features require a connection to WhatsPoppin.
           </Copy>
         </View>
       )}
-      {store.account && <Copy style={[s.tiny, { textAlign: "center", marginTop: 32 }]}>
+      {store.account && <Copy style={[s.tiny, { textAlign: "center", marginTop: 16 }]}>
         WhatsPoppin · College Park
       </Copy>}
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 function Sheet({
@@ -1584,10 +2119,7 @@ function Sheet({
       animationType={reducedMotion ? "none" : "fade"}
       onRequestClose={onClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={s.modalRoot}
-      >
+      <KeyboardAvoidingView behavior="padding" style={s.modalRoot}>
         <Pressable
           accessibilityLabel="Close dialog"
           accessibilityRole="button"
@@ -1814,6 +2346,21 @@ function LocationSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [access, recheckAccess] = useLocationAccess();
+  // Choices are a draft until "Show nearby spots" is tapped. Closing the sheet
+  // any other way leaves the current area and radius as they were.
+  const [origin, setOrigin] = useState(store.origin);
+  const [radius, setRadius] = useState(store.radius);
+  useEffect(() => {
+    if (!visible) return;
+    setOrigin(store.origin);
+    setRadius(store.radius);
+    setError("");
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  const apply = () => {
+    store.setOrigin(origin);
+    store.setRadius(radius);
+    onClose();
+  };
   return (
     <Sheet visible={visible} onClose={onClose} title="Your search area">
       <Copy style={[s.meta, { marginBottom: 20 }]}>
@@ -1821,8 +2368,9 @@ function LocationSheet({
       </Copy>
       <Pressable
         accessibilityRole="button"
+        accessibilityState={{ selected: origin === collegePark }}
         onPress={() => {
-          store.setOrigin(collegePark);
+          setOrigin(collegePark);
           setError("");
         }}
         style={s.settingsRow}
@@ -1830,7 +2378,7 @@ function LocationSheet({
         <MapPin size={20} color={c.accent} />
         <Copy style={s.factValue}>College Park, MD</Copy>
         <View style={{ flex: 1 }} />
-        {store.origin === collegePark && <Check size={18} color={c.accent} />}
+        {origin === collegePark && <Check size={18} color={c.accent} />}
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -1848,7 +2396,7 @@ function LocationSheet({
             const location = await Location.getCurrentPositionAsync({
               accuracy: Location.Accuracy.Balanced,
             });
-            store.setOrigin({
+            setOrigin({
               latitude: location.coords.latitude,
               longitude: location.coords.longitude,
             });
@@ -1864,7 +2412,11 @@ function LocationSheet({
         <LocateFixed size={20} color={c.accent} />
         <Copy style={s.factValue}>Use my current location</Copy>
         <View style={{ flex: 1 }} />
-        {busy && <ActivityIndicator color={c.accent} />}
+        {busy ? (
+          <ActivityIndicator color={c.accent} />
+        ) : (
+          origin !== collegePark && <Check size={18} color={c.accent} />
+        )}
       </Pressable>
       {error ? (
         <Copy accessibilityRole="alert" style={s.errorText}>
@@ -1876,28 +2428,28 @@ function LocationSheet({
         Search radius
       </Copy>
       <View style={[s.waitOptions, { marginBottom: 24 }]}>
-        {[1, 2, 5, 10].map((radius) => (
+        {[1, 2, 5, 10].map((miles) => (
           <Pressable
-            key={radius}
+            key={miles}
             accessibilityRole="button"
-            accessibilityState={{ selected: store.radius === radius }}
-            onPress={() => store.setRadius(radius)}
+            accessibilityState={{ selected: radius === miles }}
+            onPress={() => setRadius(miles)}
             style={[
               s.waitOption,
               { flex: 1 },
-              store.radius === radius && {
+              radius === miles && {
                 borderColor: c.accent,
                 backgroundColor: c.accentLight,
               },
             ]}
           >
             <Copy style={[s.factValue, { textAlign: "center" }]}>
-              {radius} mi
+              {miles} mi
             </Copy>
           </Pressable>
         ))}
       </View>
-      <Button onPress={onClose}>Show nearby spots</Button>
+      <Button onPress={apply} disabled={busy}>Show nearby spots</Button>
     </Sheet>
   );
 }
@@ -1921,6 +2473,8 @@ function AppContent(): React.JSX.Element {
   const [saved, setSaved] = useState<number[]>([]);
   const [ready, setReady] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
+  // Tied to the token it was fetched for, so a different account never sees the last one's role.
+  const [role, setRole] = useState<{ token: string; label: string | null } | null>(null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [origin, setOrigin] = useState(collegePark);
@@ -1929,12 +2483,15 @@ function AppContent(): React.JSX.Element {
   const [picker, setPicker] = useState(false);
   const [authPrompt, setAuthPrompt] = useState<"save" | "report" | null>(null);
   const navigation = useNavigationContainerRef<Routes>();
+  const [currentRoute, setCurrentRoute] = useState<CurrentRoute>(undefined);
   const openAuth = (auth: "signIn" | "register") => {
     setAuthPrompt(null);
     navigation.navigate("Main", { screen: "Profile", params: { auth } });
   };
   const [locationSheet, setLocationSheet] = useState(false);
   const [notice, setNotice] = useState("");
+  const [headerTitle, setHeaderTitle] = useState<string | null>(null);
+  const [topBar, setTopBar] = useState<TopBar | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [, setMinute] = useState(0);
   const toast = (message: string) => {
@@ -2044,7 +2601,7 @@ function AppContent(): React.JSX.Element {
     } catch (e) {
       toast((e as Error).message);
     } finally {
-      cooldowns.set(id, now + 500);
+      cooldowns.set(id, Date.now() + SAVE_COOLDOWN_MS);
     }
   };
   // Reads the phone's position once so the server can check the reporter is at
@@ -2107,6 +2664,7 @@ function AppContent(): React.JSX.Element {
         id: String(response.id),
         createdAt: response.created_at,
         verified: !!response.verified_nearby,
+        authorRole: response.author_role,
       };
       verified = !!response.verified_nearby;
     }
@@ -2145,6 +2703,19 @@ function AppContent(): React.JSX.Element {
     ]);
     toast("Signed in");
   };
+  const token = account?.token;
+  const refreshRole = useCallback(() => {
+    if (!API_URL || !token) return;
+    void request("/auth/role/", {}, token)
+      .then(({ role: label }) => setRole({ token, label: label ?? null }))
+      .catch(() => {
+        // Keep what we had; the server checks the role again on every save anyway.
+      });
+  }, [token]);
+  useEffect(() => {
+    refreshRole();
+  }, [refreshRole]);
+  const currentRole = role && role.token === token ? role.label : undefined;
   const signOut = async () => {
     try {
       await request("/auth/sign-out/", { method: "POST" }, account?.token);
@@ -2158,6 +2729,10 @@ function AppContent(): React.JSX.Element {
     }
   };
   const store: Store = {
+    headerTitle,
+    setHeaderTitle,
+    topBar,
+    setTopBar,
     venues,
     reports,
     crowd,
@@ -2166,6 +2741,9 @@ function AppContent(): React.JSX.Element {
     error,
     refreshing,
     account,
+    role: currentRole,
+    isStaff: !!API_URL && (currentRole === "Admin" || currentRole === "Staff"),
+    refreshRole,
     origin,
     radius,
     reportVenue,
@@ -2188,8 +2766,15 @@ function AppContent(): React.JSX.Element {
   };
   return (
     <Context.Provider value={store}>
-      <StatusBar style="dark" />
-      <Brand />
+      <StatusBar style="light" />
+      <Brand
+        route={currentRoute}
+        onBack={() => {
+          if (!navigation.isReady()) return;
+          if (navigation.canGoBack()) navigation.goBack();
+          else navigation.navigate("Main" as any);
+        }}
+      />
       <View
         style={{ flex: 1 }}
         aria-hidden={!!reportVenue || picker || locationSheet || !!authPrompt}
@@ -2201,6 +2786,8 @@ function AppContent(): React.JSX.Element {
       >
         <NavigationContainer<Routes>
           ref={navigation}
+          onReady={() => setCurrentRoute(navigation.getCurrentRoute())}
+          onStateChange={() => setCurrentRoute(navigation.getCurrentRoute())}
           linking={{
             prefixes: ["whatspoppin://"],
             config: {
@@ -2210,6 +2797,11 @@ function AppContent(): React.JSX.Element {
                 },
                 Venue: { path: "venue/:id", parse: { id: Number } },
                 Search: "search",
+                ManageVenues: "manage-venues",
+                VenueEditor: {
+                  path: "edit-venue/:id?",
+                  parse: { id: Number },
+                },
               },
             },
             getStateFromPath: undefined,
@@ -2218,13 +2810,15 @@ function AppContent(): React.JSX.Element {
           <Stack.Navigator
             screenOptions={{
               headerShown: false,
-              contentStyle: { backgroundColor: c.white },
+              contentStyle: { backgroundColor: c.background },
               animation: reducedMotion ? "none" : "slide_from_right",
             }}
           >
             <Stack.Screen name="Main" component={MainTabs} />
             <Stack.Screen name="Venue" component={VenueDetail} />
             <Stack.Screen name="Search" component={SearchScreen} />
+            <Stack.Screen name="ManageVenues" component={ManageVenuesScreen} />
+            <Stack.Screen name="VenueEditor" component={VenueEditorScreen} />
           </Stack.Navigator>
         </NavigationContainer>
       </View>
@@ -2283,6 +2877,18 @@ function AppContent(): React.JSX.Element {
     </Context.Provider>
   );
 }
+// Shown while fonts load. Matches the native splash screen (app.json) so the
+// logo stays in place as the app starts. Uses system fonts: Manrope isn't ready yet.
+function LoadingScreen(): React.JSX.Element {
+  return (
+    <View style={s.loading} accessibilityLabel="Loading WhatsPoppin">
+      <StatusBar style="light" />
+      <Image source={LOGO} style={s.loadingLogo} accessible={false} />
+      <Text style={s.loadingTitle}>WhatsPoppin</Text>
+      <ActivityIndicator color={c.onPrimary} style={{ marginTop: 28 }} />
+    </View>
+  );
+}
 export default function App(): React.JSX.Element {
   const [loaded, error] = useFonts({
     Manrope_400Regular,
@@ -2291,16 +2897,15 @@ export default function App(): React.JSX.Element {
     Manrope_700Bold,
     Manrope_800ExtraBold,
   });
-  if (!loaded && !error)
-    return (
-      <View style={s.loading}>
-        <ActivityIndicator color={c.accent} />
-        <Text style={{ marginTop: 16, color: c.ink }}>WhatsPoppin</Text>
-      </View>
-    );
+  const ready = loaded || !!error;
+  // Keep the native logo splash up until fonts are ready, then hand over.
+  useEffect(() => {
+    if (ready) void SplashScreen.hideAsync().catch(() => {});
+  }, [ready]);
+  if (!ready) return <LoadingScreen />;
   return (
     <SafeAreaProvider>
-      <View style={{ flex: 1, backgroundColor: c.background }}>
+      <View style={{ flex: 1, backgroundColor: c.accent }}>
         <View
           testID="mobile-app"
           style={{
@@ -2308,7 +2913,7 @@ export default function App(): React.JSX.Element {
             width: "100%",
             maxWidth: Platform.OS === "web" ? MOBILE_PREVIEW_WIDTH : undefined,
             alignSelf: "center",
-            backgroundColor: c.white,
+            backgroundColor: c.background,
           }}
         >
           <AppContent />
@@ -2324,9 +2929,17 @@ const s = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: c.white,
+    backgroundColor: c.accent,
   },
-  screen: { flex: 1, backgroundColor: c.white },
+  loadingLogo: { width: 160, height: 160, borderRadius: 32 },
+  loadingTitle: {
+    marginTop: 20,
+    color: c.onPrimary,
+    fontSize: 30,
+    fontWeight: "800",
+    letterSpacing: -0.8,
+  },
+  screen: { flex: 1, backgroundColor: c.background },
   page: {
     width: "100%",
     maxWidth: 1120,
@@ -2336,9 +2949,7 @@ const s = StyleSheet.create({
     paddingBottom: 32,
   },
   brandOuter: {
-    backgroundColor: c.white,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border,
+    backgroundColor: c.accent,
   },
   brandBar: {
     width: "100%",
@@ -2350,23 +2961,30 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  brandName: { flexDirection: "row", alignItems: "center", gap: 10 },
-  brandMark: { flexDirection: "row", alignItems: "flex-end", gap: 3 },
+  brandSide: { flex: 1, flexBasis: 0, minWidth: 0 },
+  brandBack: { marginLeft: -10 },
+  brandLogo: { width: 38, height: 38, borderRadius: 9 },
   wordmark: {
     fontFamily: f.extra,
     fontSize: 22,
-    letterSpacing: -0.9,
+    letterSpacing: -0.6,
     lineHeight: 32,
+    color: c.onPrimary,
+    flexShrink: 1,
+    textAlign: "center",
+    paddingHorizontal: 8,
   },
-  previewTag: { flexDirection: "row", alignItems: "center", gap: 6 },
-  previewDot: { width: 6, height: 6, backgroundColor: c.busy, borderRadius: 3 },
-  previewText: { fontSize: 11, color: c.muted, fontFamily: f.medium },
-  locationLine: {
-    flexDirection: "row",
+  previewTag: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
+  previewDot: { width: 6, height: 6, backgroundColor: c.cta, borderRadius: 3 },
+  previewText: { fontSize: 11, color: c.onPrimaryMuted, fontFamily: f.medium },
+  locationBlock: { flexShrink: 1, minWidth: 0, paddingTop: 4 },
+  locationControls: { flexDirection: "row", alignItems: "center" },
+  locationFilterButton: {
+    width: 44,
+    height: 44,
     alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 8,
-    gap: 8,
+    justifyContent: "center",
+    borderRadius: 8,
   },
   locationButton: {
     flexDirection: "row",
@@ -2374,20 +2992,23 @@ const s = StyleSheet.create({
     gap: 7,
     minHeight: 44,
     flexShrink: 1,
+    minWidth: 0,
   },
-  locationText: { fontFamily: f.semibold, fontSize: 13 },
+  locationText: { fontFamily: f.semibold, fontSize: 13, flexShrink: 1 },
   pageHeading: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     gap: 12,
-    marginBottom: 16,
+    paddingTop: 12,
+    marginBottom: 28,
   },
   title: {
     fontSize: 28,
     lineHeight: 36,
     fontFamily: f.extra,
     letterSpacing: -1,
+    textAlign: "center",
   },
   subtitle: { fontSize: 14, color: c.muted, marginTop: 5 },
   iconButton: {
@@ -2402,7 +3023,7 @@ const s = StyleSheet.create({
   searchBar: {
     minHeight: 50,
     borderRadius: 8,
-    backgroundColor: c.background,
+    backgroundColor: c.white,
     borderWidth: 1,
     borderColor: c.border,
     flexDirection: "row",
@@ -2411,7 +3032,15 @@ const s = StyleSheet.create({
     paddingHorizontal: 14,
     marginBottom: 16,
   },
-  searchPlaceholder: { fontSize: 14, color: c.muted, flex: 1 },
+  // Matches searchInput (size and left indent) so the look-alike bar on Nearby
+  // lines up with the real search field on Saved and Search.
+  searchPlaceholder: {
+    flex: 1,
+    fontFamily: f.regular,
+    fontSize: 15,
+    color: c.placeholder,
+    paddingHorizontal: 12,
+  },
   searchInput: {
     flex: 1,
     minWidth: 0,
@@ -2428,15 +3057,57 @@ const s = StyleSheet.create({
     marginBottom: 16,
   },
   filters: { gap: 8, alignItems: "center" },
+  direction: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 4 },
+  directionText: { fontFamily: f.semibold, fontSize: 12, lineHeight: 16 },
+  popping: {
+    paddingTop: 16,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
+  },
+  flame: { width: 20, height: 20 },
+  flameCore: {
+    position: "absolute",
+    left: 5,
+    bottom: 2,
+    width: 10,
+    height: 10,
+  },
+  poppingHeading: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 12 },
+  poppingCard: {
+    width: 156,
+    borderRadius: 10,
+    overflow: "hidden",
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  poppingPhoto: { width: "100%", height: 88, borderRadius: 0 },
+  poppingName: { fontFamily: f.bold, fontSize: 14, lineHeight: 19, color: c.ink },
+  savedControls: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 0 },
+  filterCount: {
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: c.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterCountText: { fontFamily: f.bold, fontSize: 12, lineHeight: 16, color: c.white },
   filter: {
     minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     justifyContent: "center",
     paddingHorizontal: 15,
     borderWidth: 1,
     borderColor: c.border,
     borderRadius: 8,
+    backgroundColor: c.white,
   },
-  filterSelected: { backgroundColor: c.ink, borderColor: c.ink },
+  filterSelected: { backgroundColor: c.accent, borderColor: c.accent },
   filterText: { fontFamily: f.semibold, fontSize: 13 },
   resultsHeader: {
     flexDirection: "row",
@@ -2446,7 +3117,6 @@ const s = StyleSheet.create({
     paddingBottom: 16,
     borderBottomWidth: 1,
     borderBottomColor: c.border,
-    flexWrap: "wrap",
   },
   sectionTitle: {
     fontFamily: f.bold,
@@ -2454,18 +3124,42 @@ const s = StyleSheet.create({
     lineHeight: 25,
     letterSpacing: -0.25,
   },
-  resultActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  nearbyControls: { alignItems: "flex-start", paddingBottom: 10 },
+  sortMenu: {
+    alignSelf: "flex-start",
+    minWidth: 170,
+    borderWidth: 1,
+    borderColor: c.border,
+    borderRadius: 8,
+    backgroundColor: c.white,
+    overflow: "hidden",
+    marginBottom: 12,
+  },
+  sortOption: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  sortOptionDivider: { borderTopWidth: 1, borderTopColor: c.border },
+  sortOptionSelected: { backgroundColor: c.accentLight },
   sortButton: {
+    alignSelf: "flex-start",
+    marginLeft: 3,
     flexDirection: "row",
     alignItems: "center",
     minHeight: 44,
+    marginTop: -6,
     gap: 5,
   },
   segment: {
     flexDirection: "row",
+    flexShrink: 0,
     padding: 3,
     borderRadius: 7,
-    backgroundColor: c.background,
+    backgroundColor: c.white,
     borderWidth: 1,
     borderColor: c.border,
   },
@@ -2477,8 +3171,7 @@ const s = StyleSheet.create({
     paddingHorizontal: 9,
     borderRadius: 5,
   },
-  segmentActive: { backgroundColor: c.white },
-  segmentText: { fontSize: 12, color: c.muted, fontFamily: f.semibold },
+  segmentText: { fontSize: 12, fontFamily: f.semibold },
   discovery: { flexDirection: "column", alignItems: "flex-start" },
   listColumn: { flex: 1, width: "100%", minWidth: 0 },
   venueRow: {
@@ -2512,7 +3205,6 @@ const s = StyleSheet.create({
     letterSpacing: -0.35,
   },
   meta: { color: c.muted, fontSize: 13, lineHeight: 21 },
-  dot: { color: c.subtle },
   freshness: {
     flexDirection: "row",
     alignItems: "center",
@@ -2577,31 +3269,7 @@ const s = StyleSheet.create({
   },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendDot: { width: 7, height: 7, borderRadius: 4 },
-  reportPrompt: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    padding: 16,
-    backgroundColor: c.accentLight,
-    borderRadius: 10,
-    marginTop: 24,
-  },
-  promptIcon: { width: 36, alignItems: "center" },
-  promptTitle: { fontFamily: f.bold, fontSize: 14, lineHeight: 21 },
-  promptAction: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minHeight: 44,
-  },
   link: { color: c.accent, fontFamily: f.bold, fontSize: 13 },
-  footnote: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingTop: 20,
-  },
   tabOuter: {
     backgroundColor: c.white,
     borderTopWidth: 1,
@@ -2632,7 +3300,7 @@ const s = StyleSheet.create({
     height: 2,
     width: 26,
     borderRadius: 1,
-    backgroundColor: c.accent,
+    backgroundColor: c.cta,
     position: "absolute",
     top: 0,
   },
@@ -2651,17 +3319,6 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  backHeader: {
-    height: 60,
-    paddingHorizontal: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    width: "100%",
-    maxWidth: 1120,
-    alignSelf: "center",
-  },
-  backTitle: { fontFamily: f.semibold, fontSize: 14 },
   detailPage: {
     width: "100%",
     maxWidth: 1120,
@@ -2690,8 +3347,47 @@ const s = StyleSheet.create({
     flexDirection: "row",
     gap: 8,
     alignItems: "flex-start",
-    paddingVertical: 24,
+    paddingTop: 24,
+    paddingBottom: 12,
   },
+  // Fixed width (fits the longer "Remove venue from saved") so both states match.
+  saveVenueButton: {
+    alignSelf: "flex-start",
+    width: 240,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+  },
+  venueActions: { gap: 10, marginBottom: 24 },
+  editVenueButton: {
+    alignSelf: "flex-start",
+    width: 240,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: c.accent,
+    backgroundColor: c.white,
+  },
+  editVenueText: { color: c.accent, fontFamily: f.bold, fontSize: 14 },
+  manageRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 64,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
+  },
+  saveVenueText: { color: c.white, fontFamily: f.bold, fontSize: 14 },
   detailTitle: {
     fontFamily: f.extra,
     fontSize: 27,
@@ -2699,16 +3395,16 @@ const s = StyleSheet.create({
     letterSpacing: -0.8,
   },
   detailCrowd: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    gap: 12,
+    gap: 14,
     paddingVertical: 20,
     borderTopWidth: 1,
     borderBottomWidth: 1,
     borderColor: c.border,
   },
-  crowdContext: { alignItems: "flex-end", gap: 10, paddingTop: 3 },
-  contextLine: { flexDirection: "row", gap: 7, alignItems: "center" },
+  crowdContext: { gap: 6 },
+  contextLine: { flexDirection: "row", gap: 7, alignItems: "center", flexShrink: 1 },
+  crowdReportCounts: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
+  crowdReportCountLines: { gap: 4 },
   detailFacts: {
     flexDirection: "row",
     paddingVertical: 24,
@@ -2743,7 +3439,7 @@ const s = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: c.background,
+    backgroundColor: c.accentLight,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2751,7 +3447,7 @@ const s = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
     marginTop: 20,
-    backgroundColor: c.background,
+    backgroundColor: c.accentLight,
     padding: 16,
     borderRadius: 8,
   },
@@ -2770,7 +3466,7 @@ const s = StyleSheet.create({
   button: {
     minHeight: 50,
     borderRadius: 8,
-    backgroundColor: c.accent,
+    backgroundColor: c.cta,
     paddingHorizontal: 20,
     flexDirection: "row",
     alignItems: "center",
@@ -2784,20 +3480,18 @@ const s = StyleSheet.create({
   },
   buttonText: { color: c.white, fontFamily: f.bold, fontSize: 14 },
   disabled: { opacity: 0.45 },
-  guestProfilePage: { flexGrow: 1 },
   guestAuth: {
     width: "100%",
     maxWidth: 420,
     alignSelf: "center",
-    paddingTop: 32,
+    paddingTop: 16,
     gap: 16,
   },
   guestFooter: {
     width: "100%",
     maxWidth: 420,
     alignSelf: "center",
-    marginTop: "auto",
-    paddingTop: 32,
+    marginTop: 12,
   },
   guestUtility: {
     minHeight: 44,
@@ -2815,10 +3509,10 @@ const s = StyleSheet.create({
   },
   passwordToggleText: { fontFamily: f.semibold, fontSize: 14, color: c.accent },
   profileIdentity: {
-    flexDirection: "row",
     alignItems: "center",
-    gap: 16,
-    marginVertical: 8,
+    gap: 4,
+    paddingTop: 16,
+    marginBottom: 8,
   },
   profileAvatar: {
     width: 64,
@@ -2833,6 +3527,8 @@ const s = StyleSheet.create({
     fontFamily: f.bold,
     lineHeight: 30,
     letterSpacing: -0.4,
+    textAlign: "center",
+    marginTop: 8,
   },
   profileCounts: {
     flexDirection: "row",
@@ -2855,6 +3551,18 @@ const s = StyleSheet.create({
     borderBottomColor: c.border,
   },
   about: { paddingVertical: 16 },
+  // Eye icon inside the right edge of a password box (same as Registration.tsx).
+  fieldWithEye: { paddingRight: 52 },
+  eye: {
+    position: "absolute",
+    right: 2,
+    top: 2,
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   field: {
     borderWidth: 1,
     borderColor: c.muted,
@@ -2864,6 +3572,7 @@ const s = StyleSheet.create({
     fontFamily: f.regular,
     fontSize: 16,
     color: c.ink,
+    backgroundColor: c.white,
   },
   modalRoot: { flex: 1, justifyContent: "flex-end", alignItems: "center" },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: c.scrim },
