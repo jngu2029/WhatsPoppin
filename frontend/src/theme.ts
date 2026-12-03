@@ -22,6 +22,7 @@ export const colors = {
   accent: brand.primary,
   accentLight: "#F4E6F1", // plum tint for selected rows, notices, photo placeholders
   cta: brand.secondary, // filled buttons: white text is 4.7:1
+  ctaPressed: "#A80E46", // filled button while pressed: a darker pink, white text is 7.1:1
   highlight: brand.accent,
   highlightLight: "#F1DDFD",
   savedFill: brand.secondary,
@@ -32,6 +33,7 @@ export const colors = {
   background: brand.background,
   border: "#E8DCDF",
   pressed: "#F1E5EA",
+  neutralPressed: "#E4E1E7", // gray behind a text button while pressed
   quiet: "#24634B",
   quietBg: "#EDF5EF",
   moderate: "#657229",

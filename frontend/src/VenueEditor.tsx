@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Pressable,
   ScrollView,
@@ -12,9 +13,11 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Clock3 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError, request } from "./api";
 import { DAY_NAMES, formatTime, hoursLabel, parseTime, WeeklyHours } from "./hours";
+import { VenueTimePicker } from "./VenueTimePicker";
 import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
 import { colors as c, font as f } from "./theme";
 
@@ -26,6 +29,11 @@ const switchColors = {
 } as React.ComponentProps<typeof Switch>;
 
 type Day = { open: boolean; opens: string; closes: string };
+type TimeField = "opens" | "closes";
+const TIME_FIELDS = [
+  { key: "opens", label: "Opens", name: "opening time" },
+  { key: "closes", label: "Closes", name: "closing time" },
+] as const;
 type Form = {
   name: string;
   description: string;
@@ -52,7 +60,7 @@ function venueAddress(form: VenueAddress): VenueAddress {
 }
 
 const defaultDays = (): Day[] =>
-  DAY_NAMES.map(() => ({ open: true, opens: "5 pm", closes: "2 am" }));
+  DAY_NAMES.map(() => ({ open: true, opens: "5:00 pm", closes: "2:00 am" }));
 const blankForm = (): Form => ({
   name: "",
   description: "",
@@ -84,7 +92,7 @@ function formFromServer(v: any): Form {
       ? hours.map((day) =>
           day
             ? { open: true, opens: formatTime(day.open), closes: formatTime(day.close) }
-            : { open: false, opens: "5 pm", closes: "2 am" },
+            : { open: false, opens: "5:00 pm", closes: "2:00 am" },
         )
       : defaultDays(),
   };
@@ -98,7 +106,7 @@ function readHours(days: Day[]): { hours: WeeklyHours; errors: Errors } {
     const open = parseTime(day.opens);
     const close = parseTime(day.closes);
     if (!open || !close) {
-      errors[`day${i}`] = "Enter times like 5 pm or 2 am.";
+      errors[`day${i}`] = "Choose an opening and closing time.";
       return null;
     }
     if (open === close) {
@@ -229,6 +237,7 @@ export function VenueEditor({
   const [banner, setBanner] = useState("");
   const [saving, setSaving] = useState(false);
   const [checkingAddress, setCheckingAddress] = useState(false);
+  const [timePicker, setTimePicker] = useState<{ day: number; field: TimeField; title: string } | null>(null);
   const savedAddress = useRef<VenueAddress | null>(null);
   const saveInFlight = useRef(false);
 
@@ -282,8 +291,10 @@ export function VenueEditor({
     });
   };
   const setDay = (index: number, patch: Partial<Day>) => {
-    const days = form.days.map((day, i) => (i === index ? { ...day, ...patch } : day));
-    setForm({ ...form, days });
+    setForm((current) => current && {
+      ...current,
+      days: current.days.map((day, i) => (i === index ? { ...day, ...patch } : day)),
+    });
     setErrors((current) => {
       const next = { ...current };
       delete next[`day${index}`];
@@ -291,12 +302,6 @@ export function VenueEditor({
       return next;
     });
   };
-  // Tidies a typed time ("5pm" -> "5 pm") once the box loses focus.
-  const tidyTime = (index: number, key: "opens" | "closes") => {
-    const parsed = parseTime(form.days[index][key]);
-    if (parsed) setDay(index, { [key]: formatTime(parsed) });
-  };
-
   const save = async () => {
     if (saveInFlight.current) return;
     const result = check(form);
@@ -458,7 +463,7 @@ export function VenueEditor({
           <>
             <Text style={styles.hint}>
               A closing time earlier than the opening time means after
-              midnight, so 5 pm to 2 am closes the next morning.
+              midnight, so 5:00 pm to 2:00 am closes the next morning.
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -489,28 +494,23 @@ export function VenueEditor({
                 </View>
                 {day.open && (
                   <View style={styles.row}>
-                    <Field
-                      label="Opens"
-                      accessibilityLabel={`${DAY_NAMES[i]} opening time`}
-                      style={{ flex: 1 }}
-                      value={day.opens}
-                      onChangeText={(opens) => setDay(i, { opens })}
-                      onBlur={() => tidyTime(i, "opens")}
-                      placeholder="5 pm"
-                      autoCorrect={false}
-                      autoCapitalize="none"
-                    />
-                    <Field
-                      label="Closes"
-                      accessibilityLabel={`${DAY_NAMES[i]} closing time`}
-                      style={{ flex: 1 }}
-                      value={day.closes}
-                      onChangeText={(closes) => setDay(i, { closes })}
-                      onBlur={() => tidyTime(i, "closes")}
-                      placeholder="2 am"
-                      autoCorrect={false}
-                      autoCapitalize="none"
-                    />
+                    {TIME_FIELDS.map(({ key, label, name }) => (
+                      <View key={key} style={[styles.fieldGroup, styles.timeField]}>
+                        <Text style={styles.label}>{label}</Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${DAY_NAMES[i]} ${name}, ${day[key]}`}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setTimePicker({ day: i, field: key, title: `${DAY_NAMES[i]} ${name}` });
+                          }}
+                          style={({ pressed }) => [styles.field, styles.timeButton, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.timeValue}>{day[key]}</Text>
+                          <Clock3 size={16} color={c.accent} />
+                        </Pressable>
+                      </View>
+                    ))}
                   </View>
                 )}
                 {errors[`day${i}`] && (
@@ -548,6 +548,17 @@ export function VenueEditor({
           </Text>
         </Pressable>
       </ScrollView>
+      {timePicker && (
+        <VenueTimePicker
+          title={timePicker.title}
+          value={parseTime(form.days[timePicker.day][timePicker.field]) ?? "00:00"}
+          onCancel={() => setTimePicker(null)}
+          onDone={(time) => {
+            setDay(timePicker.day, { [timePicker.field]: formatTime(time) });
+            setTimePicker(null);
+          }}
+        />
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -580,6 +591,14 @@ const styles = StyleSheet.create({
     color: c.ink,
     backgroundColor: c.white,
   },
+  timeField: { flex: 1, minWidth: 0 },
+  timeButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 6,
+  },
+  timeValue: { fontFamily: f.regular, fontSize: 16, color: c.ink, flexShrink: 1 },
   multiline: { minHeight: 96 },
   focused: { borderColor: c.focus, boxShadow: `0 0 0 2px ${c.highlightLight}` },
   invalid: { borderColor: c.packed },

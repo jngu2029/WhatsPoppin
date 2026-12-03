@@ -17,6 +17,18 @@ export const DAY_NAMES = [
 ];
 const SHORT_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+export type ClockTime = { hour: number; minute: number; period: "AM" | "PM" };
+
+export function toClockTime(time: string): ClockTime {
+  const [hour, minute] = time.split(":").map(Number);
+  return { hour: hour % 12 || 12, minute, period: hour < 12 ? "AM" : "PM" };
+}
+
+export function fromClockTime({ hour, minute, period }: ClockTime): string {
+  const hour24 = hour % 12 + (period === "PM" ? 12 : 0);
+  return `${String(hour24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
 const minutes = (time: string) => {
   const [h, m] = time.split(":").map(Number);
   return h * 60 + m;
@@ -24,16 +36,16 @@ const minutes = (time: string) => {
 const overnight = (day: NonNullable<DayHours>) =>
   minutes(day.close) <= minutes(day.open);
 
-// "17:00" -> "5 pm", "17:30" -> "5:30 pm", "00:00" -> "midnight", "12:00" -> "noon".
+// "17:00" -> "5:00 pm", "17:30" -> "5:30 pm", "00:00" -> "12:00 am".
 export function formatTime(time: string): string {
-  const [h, m] = time.split(":").map(Number);
-  if (m === 0 && h === 0) return "midnight";
-  if (m === 0 && h === 12) return "noon";
-  const hour = h % 12 === 0 ? 12 : h % 12;
-  const suffix = h < 12 ? "am" : "pm";
-  return m === 0
-    ? `${hour} ${suffix}`
-    : `${hour}:${String(m).padStart(2, "0")} ${suffix}`;
+  const { hour, minute, period } = toClockTime(time);
+  return `${hour}:${String(minute).padStart(2, "0")} ${period.toLowerCase()}`;
+}
+
+export function dayHoursLabel(day: DayHours): string {
+  if (!day) return "Closed";
+  const nextDay = overnight(day) && day.close !== "00:00" ? " (next day)" : "";
+  return `${formatTime(day.open)}–${formatTime(day.close)}${nextDay}`;
 }
 
 // Reads what someone typed into a time box: "5pm", "5:30 PM", "17:00", "1730",
@@ -62,7 +74,7 @@ export function parseTime(text: string): string | null {
 const weekday = (date: Date) => (date.getDay() + 6) % 7;
 
 // The one line shown on a venue page, worked out for the time on the phone:
-// "Open until 2 am", "Opens at 5 pm", "Closed now · opens Fri at 5 pm".
+// "Open until 2:00 am", "Opens at 5:00 pm", "Closed now · opens Fri at 5:00 pm".
 export function hoursLabel(
   hours: WeeklyHours | null | undefined,
   now = new Date(),

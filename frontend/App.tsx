@@ -62,6 +62,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock3,
   Compass,
   Eye,
@@ -85,7 +86,7 @@ import {
 } from "lucide-react-native";
 import Svg, { Line, Circle, Text as SvgText } from "react-native-svg";
 import { keyboardAvoidBehavior, keyboardScrollProps } from "./src/keyboard";
-import { hoursLabel } from "./src/hours";
+import { DAY_NAMES, dayHoursLabel, hoursLabel } from "./src/hours";
 import { VenueEditor } from "./src/VenueEditor";
 import { colors as c, font as f, levels } from "./src/theme";
 import {
@@ -1445,6 +1446,7 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
 function ManageVenuesScreen(): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
+  const insets = useSafeAreaInsets();
   const [query, setQuery] = useState("");
   if (!store.isStaff)
     return (
@@ -1462,14 +1464,10 @@ function ManageVenuesScreen(): React.JSX.Element {
       <ScrollView
         {...keyboardScrollProps}
         keyboardDismissMode="on-drag"
+        style={s.manageVenueList}
         contentContainerStyle={[s.page, { maxWidth: 760 }]}
       >
-        <Button icon={Plus} onPress={() => nav.navigate("VenueEditor")}>
-          Add a venue
-        </Button>
-        <View style={{ marginTop: 24 }}>
-          <VenueSearchBar query={query} setQuery={setQuery} label="Search venues to edit" />
-        </View>
+        <VenueSearchBar query={query} setQuery={setQuery} label="Search venues to edit" />
         <Copy style={[s.sectionTitle, { marginTop: 20 }]}>
           {query
             ? `${results.length} ${results.length === 1 ? "match" : "matches"}`
@@ -1500,6 +1498,13 @@ function ManageVenuesScreen(): React.JSX.Element {
           />
         )}
       </ScrollView>
+      <View style={[s.manageVenueFooter, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+        <View style={s.manageVenueFooterInner}>
+          <Button icon={Plus} onPress={() => nav.navigate("VenueEditor")}>
+            Add a venue
+          </Button>
+        </View>
+      </View>
     </KeyboardAvoidingView>
   );
 }
@@ -1534,6 +1539,46 @@ function VenueEditorScreen({ route }: { route: { params?: Routes["VenueEditor"] 
     />
   );
 }
+function VenueHours({ hours }: { hours: Venue["hours"] }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const summary = hoursLabel(hours);
+  if (!hours || hours.length !== DAY_NAMES.length) {
+    return (
+      <View style={s.venueHoursRow}>
+        <Clock3 color={c.accent} size={20} />
+        <Copy style={s.factValue}>{summary}</Copy>
+      </View>
+    );
+  }
+
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Venue hours, ${summary}`}
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded((current) => !current)}
+        style={({ pressed }) => [s.venueHoursRow, pressed && s.pressed]}
+      >
+        <Clock3 color={c.accent} size={20} />
+        <Copy style={[s.factValue, { flex: 1 }]}>{summary}</Copy>
+        <Chevron color={c.accent} size={18} />
+      </Pressable>
+      {expanded && (
+        <View style={s.venueHoursSchedule}>
+          {hours.map((day, index) => (
+            <View key={DAY_NAMES[index]} style={s.venueHoursDay}>
+              <Copy style={s.factValue}>{DAY_NAMES[index]}</Copy>
+              <Copy style={s.venueHoursTime}>{dayHoursLabel(day)}</Copy>
+            </View>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
 function VenueDetail({ route }: any): React.JSX.Element {
   const store = useStore();
   const nav = useNavigation<any>();
@@ -1699,12 +1744,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
                   <Copy style={s.meta}>{venue.zipCode ? venue.city + " " + venue.zipCode : venue.city}</Copy>
                 </View>
               </View>
-              <View style={[s.contextLine, { marginTop: 16 }]}>
-                <Clock3 color={c.accent} size={20} />
-                <Copy style={s.factValue}>
-                  {hoursLabel(venue.hours)}
-                </Copy>
-              </View>
+              <VenueHours key={venue.id} hours={venue.hours} />
               <View style={s.miniMap}>
                 <MapPanel
                   venues={[venue]}
@@ -3380,6 +3420,19 @@ const s = StyleSheet.create({
     backgroundColor: c.white,
   },
   editVenueText: { color: c.accent, fontFamily: f.bold, fontSize: 14 },
+  manageVenueList: { flex: 1 },
+  manageVenueFooter: {
+    backgroundColor: c.white,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingTop: 12,
+  },
+  manageVenueFooterInner: {
+    width: "100%",
+    maxWidth: 760,
+    alignSelf: "center",
+    paddingHorizontal: 24,
+  },
   manageRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -3405,6 +3458,22 @@ const s = StyleSheet.create({
   },
   crowdContext: { gap: 6 },
   contextLine: { flexDirection: "row", gap: 7, alignItems: "center", flexShrink: 1 },
+  venueHoursRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    minHeight: 44,
+    marginTop: 8,
+  },
+  venueHoursSchedule: {
+    gap: 6,
+    paddingTop: 8,
+    paddingLeft: 27,
+    borderTopWidth: 1,
+    borderColor: c.border,
+  },
+  venueHoursDay: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
+  venueHoursTime: { fontSize: 14, lineHeight: 22, flexShrink: 1, textAlign: "right" },
   crowdReportCounts: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
   crowdReportCountLines: { gap: 4 },
   detailFacts: {
