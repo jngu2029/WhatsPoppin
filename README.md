@@ -86,6 +86,11 @@ network connection; photo failures show a neutral fallback.
 
 ## Connect the Django API
 
+New or changed venue addresses in the app use Geocodio to place the map pin.
+Set `GEOCODIO_ADDRESS_VALIDATION_API_KEY` in the repository root `.env` and restart
+Django. Use a Geocodio key with geocoding access. Saves require a precise US
+street-address match. A ZIP+4 entry also requests Geocodio's ZIP+4 data append.
+
 Complete the backend setup below, including migrations and `seed_dev_data`.
 Then create `frontend/.env` from `frontend/.env.example` and set:
 

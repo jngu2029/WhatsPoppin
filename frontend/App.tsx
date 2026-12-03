@@ -1561,6 +1561,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
   })).filter(({ count }) => count > 0);
   const saved = store.saved.includes(venue.id);
   const distance = distanceMiles(venue, store.origin);
+  const description = venue.description?.trim();
   const venueReports = store.reports
     .filter((r) => r.venueId === venue.id)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
@@ -1600,6 +1601,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
               <SavedMark saved={saved} />
             </View>
             <View style={s.venueActions}>
+              {description ? <Copy>{description}</Copy> : null}
               <SaveVenueButton venueId={venue.id} />
               {store.isStaff && (
                 <Pressable
@@ -1694,7 +1696,7 @@ function VenueDetail({ route }: any): React.JSX.Element {
                 <MapPin color={c.accent} size={20} />
                 <View style={{ flex: 1 }}>
                   <Copy style={s.factValue}>{venue.address}</Copy>
-                  <Copy style={s.meta}>{venue.city}</Copy>
+                  <Copy style={s.meta}>{venue.zipCode ? venue.city + " " + venue.zipCode : venue.city}</Copy>
                 </View>
               </View>
               <View style={[s.contextLine, { marginTop: 16 }]}>

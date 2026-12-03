@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 
 from venues.hours import validate_hours
@@ -15,6 +15,13 @@ class Venue(models.Model):
     state = models.CharField(
         max_length=2,
         help_text="Two-letter USPS abbreviation, such as MD.",
+    )
+    zip_code = models.CharField(
+        max_length=10,
+        validators=[RegexValidator(
+            r"\A[0-9]{5}(-[0-9]{4})?\Z",
+            "Enter a ZIP code like 20740 or 20740-1234.",
+        )],
     )
     latitude = models.DecimalField(
         max_digits=9,

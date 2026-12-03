@@ -13,6 +13,7 @@ class VenueModelTests(TestCase):
             address="123 Sample Ave",
             city="College Park",
             state="MD",
+            zip_code="20740",
             latitude=Decimal("38.980700"),
             longitude=Decimal("-76.937200"),
             description="Sample data: a fictional College Park venue.",
@@ -23,6 +24,7 @@ class VenueModelTests(TestCase):
         self.assertEqual(venue.name, "Sample Hall")
         self.assertEqual(venue.city, "College Park")
         self.assertEqual(venue.state, "MD")
+        self.assertEqual(venue.zip_code, "20740")
         self.assertEqual(venue.cover_fee, Decimal("10.00"))
         self.assertEqual(venue.latitude, Decimal("38.980700"))
         self.assertEqual(venue.longitude, Decimal("-76.937200"))
@@ -34,6 +36,7 @@ class VenueModelTests(TestCase):
             address="123 Sample Ave",
             city="College Park",
             state="MD",
+            zip_code="20740",
             latitude=Decimal("38.980700"),
             longitude=Decimal("-76.937200"),
             cover_fee=Decimal("-1.00"),
@@ -48,6 +51,7 @@ class VenueModelTests(TestCase):
             address="123 Sample Ave",
             city="College Park",
             state="MD",
+            zip_code="20740",
             latitude=Decimal("91"),
             longitude=Decimal("-76.937200"),
         )

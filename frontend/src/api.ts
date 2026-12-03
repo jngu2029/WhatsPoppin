@@ -46,6 +46,7 @@ export async function loadVenues(): Promise<{
       name: v.name,
       kind: "Bar & nightlife",
       address: v.address,
+      zipCode: v.zip_code,
       city: `${v.city}, ${v.state}`,
       latitude: Number(v.latitude),
       longitude: Number(v.longitude),

@@ -1,6 +1,6 @@
 // The form staff and admins use to add a venue or edit one. The server checks
 // the account's role again on every save; hiding the entry points is only for looks.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,8 +12,6 @@ import {
   TextInput,
   View,
 } from "react-native";
-import * as Location from "expo-location";
-import { LocateFixed } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError, request } from "./api";
 import { DAY_NAMES, formatTime, hoursLabel, parseTime, WeeklyHours } from "./hours";
@@ -34,14 +32,24 @@ type Form = {
   address: string;
   city: string;
   state: string;
-  latitude: string;
-  longitude: string;
+  zip_code: string;
   cover_fee: string;
   image_url: string;
   listHours: boolean;
   days: Day[];
 };
 type Errors = Partial<Record<keyof Form | "hours" | `day${number}`, string>>;
+
+type VenueAddress = Pick<Form, "address" | "city" | "state" | "zip_code">;
+
+function venueAddress(form: VenueAddress): VenueAddress {
+  return {
+    address: form.address.trim(),
+    city: form.city.trim(),
+    state: form.state.trim().toUpperCase(),
+    zip_code: form.zip_code.trim(),
+  };
+}
 
 const defaultDays = (): Day[] =>
   DAY_NAMES.map(() => ({ open: true, opens: "5 pm", closes: "2 am" }));
@@ -51,8 +59,7 @@ const blankForm = (): Form => ({
   address: "",
   city: "College Park",
   state: "MD",
-  latitude: "",
-  longitude: "",
+  zip_code: "",
   cover_fee: "0",
   image_url: "",
   listHours: false,
@@ -69,8 +76,7 @@ function formFromServer(v: any): Form {
     address: v.address ?? "",
     city: v.city ?? "",
     state: v.state ?? "",
-    latitude: v.latitude != null ? String(Number(v.latitude)) : "",
-    longitude: v.longitude != null ? String(Number(v.longitude)) : "",
+    zip_code: v.zip_code ?? "",
     cover_fee: v.cover_fee != null ? String(Number(v.cover_fee)) : "0",
     image_url: v.image_url ?? "",
     listHours: hours !== null,
@@ -106,7 +112,7 @@ function readHours(days: Day[]): { hours: WeeklyHours; errors: Errors } {
 
 // Checks the form in the app first, so most mistakes show up without a round trip.
 // Returns the request body, or the errors to show under each box.
-function check(form: Form): { body?: Record<string, unknown>; errors: Errors } {
+function check(form: Form): { body?: VenueAddress & Record<string, unknown>; errors: Errors } {
   const errors: Errors = {};
   const required: [keyof Form, string][] = [
     ["name", "Enter the venue's name."],
@@ -115,14 +121,17 @@ function check(form: Form): { body?: Record<string, unknown>; errors: Errors } {
   ];
   for (const [key, message] of required)
     if (!String(form[key]).trim()) errors[key] = message;
-  const state = form.state.trim().toUpperCase();
+  const address = venueAddress(form);
+  const { state, zip_code: zipCode } = address;
+  if (address.address && !/^[0-9][A-Za-z0-9/-]*\s+\S/.test(address.address)) {
+    errors.address = "Enter a street address with a building number.";
+  }
   if (!/^[A-Z]{2}$/.test(state)) errors.state = "Use the two-letter code, like MD.";
-  const latitude = Number(form.latitude);
-  const longitude = Number(form.longitude);
-  if (!form.latitude.trim() || !Number.isFinite(latitude) || Math.abs(latitude) > 90)
-    errors.latitude = "Enter a latitude between -90 and 90.";
-  if (!form.longitude.trim() || !Number.isFinite(longitude) || Math.abs(longitude) > 180)
-    errors.longitude = "Enter a longitude between -180 and 180.";
+  if (!zipCode) {
+    errors.zip_code = "Enter a ZIP code.";
+  } else if (!/^[0-9]{5}(-[0-9]{4})?$/.test(zipCode)) {
+    errors.zip_code = "Enter a ZIP code like 20740 or 20740-1234.";
+  }
   const cover = form.cover_fee.trim() === "" ? 0 : Number(form.cover_fee.replace(/^\$/, ""));
   if (!Number.isFinite(cover) || cover < 0 || cover >= 10000)
     errors.cover_fee = "Enter the cover in dollars, or 0 for no cover.";
@@ -141,12 +150,7 @@ function check(form: Form): { body?: Record<string, unknown>; errors: Errors } {
     body: {
       name: form.name.trim(),
       description: form.description.trim(),
-      address: form.address.trim(),
-      city: form.city.trim(),
-      state,
-      // The server keeps 6 decimal places (about 10 cm).
-      latitude: latitude.toFixed(6),
-      longitude: longitude.toFixed(6),
+      ...address,
       cover_fee: cover.toFixed(2),
       image_url: image,
       hours,
@@ -224,13 +228,17 @@ export function VenueEditor({
   const [errors, setErrors] = useState<Errors>({});
   const [banner, setBanner] = useState("");
   const [saving, setSaving] = useState(false);
-  const [locating, setLocating] = useState(false);
+  const [checkingAddress, setCheckingAddress] = useState(false);
+  const savedAddress = useRef<VenueAddress | null>(null);
+  const saveInFlight = useRef(false);
 
   const load = useCallback(async () => {
     if (!id) return;
     setLoadError("");
     try {
-      setForm(formFromServer(await request(`/venues/${id}/`, {}, token)));
+      const loaded = formFromServer(await request(`/venues/${id}/`, {}, token));
+      savedAddress.current = loaded;
+      setForm(loaded);
     } catch (e) {
       setLoadError(
         e instanceof ApiError && e.status === 404
@@ -289,33 +297,8 @@ export function VenueEditor({
     if (parsed) setDay(index, { [key]: formatTime(parsed) });
   };
 
-  const fillCurrentLocation = async () => {
-    setLocating(true);
-    setErrors(({ latitude, longitude, ...rest }) => rest);
-    try {
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (!permission.granted) {
-        setErrors((e) => ({ ...e, latitude: "Turn on location access to use this, or type the coordinates." }));
-        return;
-      }
-      const fix = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
-      });
-      setForm((current) =>
-        current && {
-          ...current,
-          latitude: fix.coords.latitude.toFixed(6),
-          longitude: fix.coords.longitude.toFixed(6),
-        },
-      );
-    } catch {
-      setErrors((e) => ({ ...e, latitude: "Couldn’t get your location. Try again or type the coordinates." }));
-    } finally {
-      setLocating(false);
-    }
-  };
-
   const save = async () => {
+    if (saveInFlight.current) return;
     const result = check(form);
     setErrors(result.errors);
     setBanner("");
@@ -323,8 +306,20 @@ export function VenueEditor({
       setBanner("Fix the highlighted fields, then save again.");
       return;
     }
+    saveInFlight.current = true;
     setSaving(true);
     try {
+      const address = venueAddress(result.body);
+      const previous = savedAddress.current;
+      if (!previous || address.address !== previous.address || address.city !== previous.city ||
+          address.state !== previous.state || address.zip_code !== previous.zip_code) {
+        setCheckingAddress(true);
+        await request("/venues/check-address/", {
+          method: "POST",
+          body: JSON.stringify(address),
+        }, token);
+        setCheckingAddress(false);
+      }
       const saved = await request(
         id ? `/venues/${id}/` : "/venues/",
         { method: id ? "PATCH" : "POST", body: JSON.stringify(result.body) },
@@ -337,10 +332,14 @@ export function VenueEditor({
         setBanner("Fix the highlighted fields, then save again.");
       } else if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setBanner("Only staff and admin accounts can add or edit venues.");
+      } else if (e instanceof ApiError && e.status === 503) {
+        setBanner(e.message);
       } else {
         setBanner("Couldn’t save. Check your connection and try again.");
       }
     } finally {
+      saveInFlight.current = false;
+      setCheckingAddress(false);
       setSaving(false);
     }
   };
@@ -364,7 +363,7 @@ export function VenueEditor({
       >
         <Text style={styles.sectionTitle}>About</Text>
         <Field
-          label="Venue name"
+          label="Venue name (required)"
           value={form.name}
           onChangeText={(name) => set({ name })}
           error={errors.name}
@@ -382,6 +381,7 @@ export function VenueEditor({
         />
 
         <Text style={styles.sectionTitle}>Location</Text>
+        <Text style={styles.hint}>All location fields are required. The address sets the venue’s map pin.</Text>
         <Field
           label="Street address"
           value={form.address}
@@ -410,47 +410,15 @@ export function VenueEditor({
             autoCorrect={false}
           />
         </View>
-        <View style={styles.row}>
-          <Field
-            label="Latitude"
-            style={{ flex: 1 }}
-            value={form.latitude}
-            onChangeText={(latitude) => set({ latitude })}
-            error={errors.latitude}
-            placeholder="38.980700"
-            keyboardType="numbers-and-punctuation"
-            autoCorrect={false}
-          />
-          <Field
-            label="Longitude"
-            style={{ flex: 1 }}
-            value={form.longitude}
-            onChangeText={(longitude) => set({ longitude })}
-            error={errors.longitude}
-            placeholder="-76.937200"
-            keyboardType="numbers-and-punctuation"
-            autoCorrect={false}
-          />
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          disabled={locating}
-          onPress={() => void fillCurrentLocation()}
-          style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-        >
-          {locating ? (
-            <ActivityIndicator size="small" color={c.accent} />
-          ) : (
-            <LocateFixed size={18} color={c.accent} />
-          )}
-          <Text style={styles.secondaryText}>
-            {locating ? "Finding your location…" : "Use my current location"}
-          </Text>
-        </Pressable>
-        <Text style={styles.hint}>
-          Handy when you’re standing at the venue. In Google Maps you can also
-          press and hold the spot to copy its coordinates.
-        </Text>
+        <Field
+          label="ZIP code"
+          value={form.zip_code}
+          onChangeText={(zip_code) => set({ zip_code })}
+          error={errors.zip_code}
+          autoComplete="postal-code"
+          maxLength={10}
+          placeholder="20740"
+        />
 
         <Text style={styles.sectionTitle}>Cover and photo</Text>
         <Field
@@ -575,7 +543,9 @@ export function VenueEditor({
           ]}
         >
           {saving && <ActivityIndicator color={c.white} />}
-          <Text style={styles.buttonText}>{id ? "Save changes" : "Add venue"}</Text>
+          <Text style={styles.buttonText}>
+            {checkingAddress ? "Checking address…" : saving ? "Saving…" : id ? "Save changes" : "Add venue"}
+          </Text>
         </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>

@@ -37,6 +37,7 @@ def env_required(name):
 
 
 SECRET_KEY = env_required("DJANGO_SECRET_KEY")
+GEOCODIO_ADDRESS_VALIDATION_API_KEY = os.environ.get("GEOCODIO_ADDRESS_VALIDATION_API_KEY", "").strip()
 DEBUG = env_bool("DEBUG", default=False)
 ALLOWED_HOSTS = [
     host.strip()

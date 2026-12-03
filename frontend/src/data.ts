@@ -24,6 +24,7 @@ export type Venue = {
   name: string;
   kind: string;
   address: string;
+  zipCode?: string;
   city: string;
   latitude: number;
   longitude: number;

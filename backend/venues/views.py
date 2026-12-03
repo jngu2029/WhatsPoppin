@@ -1,10 +1,12 @@
 """Public venue discovery, plus creating and editing venues for staff and admins."""
 from django.db.models import Prefetch
-from rest_framework import generics
+from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, BasePermission
+from rest_framework.response import Response
 from reports.models import CrowdReport
+from venues.address_validation import geocode_venue_address
 from venues.models import Venue
-from venues.serializers import VenueSerializer, VenueWriteSerializer
+from venues.serializers import VenueAddressSerializer, VenueSerializer, VenueWriteSerializer
 
 
 class IsStaffOrAdmin(BasePermission):
@@ -44,3 +46,16 @@ class VenueDetail(generics.RetrieveUpdateAPIView):
     permission_classes = [IsStaffOrAdmin]
     serializer_class = VenueWriteSerializer
     queryset = Venue.objects.all()
+
+
+class VenueAddressCheck(generics.GenericAPIView):
+    """Check an address without creating or updating a venue."""
+
+    permission_classes = [IsStaffOrAdmin]
+    serializer_class = VenueAddressSerializer
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        geocode_venue_address(**serializer.validated_data)
+        return Response(status=status.HTTP_204_NO_CONTENT)

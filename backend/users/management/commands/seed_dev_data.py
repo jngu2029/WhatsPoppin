@@ -157,6 +157,7 @@ class Command(BaseCommand):
                 "address": address,
                 "city": "College Park",
                 "state": "MD",
+                "zip_code": "20740",
                 "latitude": latitude,
                 "longitude": longitude,
                 "description": description,
