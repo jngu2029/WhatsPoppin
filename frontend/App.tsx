@@ -6,9 +6,11 @@ import React, {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -109,6 +111,7 @@ import {
   signInIdentifierError,
 } from "./src/data";
 import { API_URL, Account, ApiError, loadVenues, request } from "./src/api";
+import { getEmptySnapshot, loadAccountData, subscribeToNothing, type ProfileCache } from "./src/profileCache";
 import MapPanel from "./src/MapPanel";
 import { readSession, saveSession, clearSession } from "./src/session";
 import { useReducedMotion } from "./src/useReducedMotion";
@@ -132,7 +135,8 @@ type Store = {
   role: string | null | undefined;
   // Staff and admins can add and edit venues. The server checks again on every save.
   isStaff: boolean;
-  refreshRole: () => void;
+  roleRefreshFailed: boolean;
+  profileCache: ProfileCache | null;
   origin: typeof collegePark;
   radius: number;
   reportVenue: Venue | null;
@@ -1838,53 +1842,53 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const [about, setAbout] = useState(false);
   const auth = route.params?.auth;
   const token = store.account?.token;
-  // Ask again each visit, so a role changed in the Django admin shows up.
-  const { refreshRole } = store;
-  useFocusEffect(
-    useCallback(() => {
-      refreshRole();
-    }, [refreshRole]),
+  const { profileCache } = store;
+  const { data: reportHistory, failed: historyError } = useSyncExternalStore(
+    profileCache?.history.subscribe ?? subscribeToNothing,
+    profileCache?.history.getSnapshot ?? getEmptySnapshot,
+    getEmptySnapshot,
   );
-  const [history, setHistory] = useState<Report[] | null>(null);
-  const [totalReports, setTotalReports] = useState<number | null>(null);
-  const [historyError, setHistoryError] = useState(false);
+  const history = reportHistory?.reports ?? null;
+  const totalReports = reportHistory?.total;
   const [visibleReportCount, setVisibleReportCount] = useState(3);
   useEffect(() => setVisibleReportCount(3), [token]);
   useFocusEffect(
     useCallback(() => {
-      setHistory(null);
-      setTotalReports(null);
-      setHistoryError(false);
-      if (!API_URL || !token) return;
-
-      let active = true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      async function refreshHistory() {
-        try {
-          const { reports, total }: { reports: Report[]; total: number } =
-            await request("/reports/mine/?include_total=1", {}, token);
-          if (active) {
-            setHistory(reports);
-            setTotalReports(total);
-            setHistoryError(false);
-          }
-        } catch {
-          if (active) {
-            setHistory(null);
-            setTotalReports(null);
-            setHistoryError(true);
-          }
-        } finally {
-          if (active) timer = setTimeout(refreshHistory, 30_000);
+      if (!profileCache) return;
+      const { history, role } = profileCache;
+      const poll = (resource: typeof history | typeof role) => {
+        let active = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        async function refresh() {
+          await resource.refresh();
+          if (active) timer = setTimeout(refresh, resource.refreshDelay());
         }
-      }
-
-      void refreshHistory();
-      return () => {
-        active = false;
-        clearTimeout(timer);
+        void refresh();
+        return () => {
+          active = false;
+          clearTimeout(timer);
+        };
       };
-    }, [token]),
+      let stop = () => {};
+      const resume = () => {
+        stop();
+        const stopHistory = poll(history);
+        const stopRole = poll(role);
+        stop = () => {
+          stopHistory();
+          stopRole();
+        };
+      };
+      if (AppState.currentState === "active" || AppState.currentState == null) resume();
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "active") resume();
+        else stop();
+      });
+      return () => {
+        stop();
+        subscription.remove();
+      };
+    }, [profileCache]),
   );
   useEffect(() => {
     if (!auth) return;
@@ -1930,6 +1934,9 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
               <Copy style={[s.meta, { textAlign: "center" }]}>
                 {store.role ?? "Community Member"}
               </Copy>
+            )}
+            {store.roleRefreshFailed && (
+              <Copy style={[s.meta, { textAlign: "center" }]}>Couldn’t refresh your account role.</Copy>
             )}
           </View>
           <View style={s.profileCounts}>
@@ -2021,6 +2028,9 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       {store.account && (
         <View style={s.detailSection}>
           <Copy style={s.sectionTitle}>Your recent reports</Copy>
+          {history !== null && historyError && (
+            <Copy style={s.meta}>Couldn’t refresh your reports. Showing the last loaded results.</Copy>
+          )}
           {history === null ? (
             <Copy style={s.meta}>
               {historyError ? "Couldn’t load your reports." : "Loading your reports…"}
@@ -2514,9 +2524,17 @@ function AppContent(): React.JSX.Element {
   const [crowd, setCrowd] = useState<Record<number, ServerCrowd>>({});
   const [saved, setSaved] = useState<number[]>([]);
   const [ready, setReady] = useState(false);
-  const [account, setAccount] = useState<Account | null>(null);
-  // Tied to the token it was fetched for, so a different account never sees the last one's role.
-  const [role, setRole] = useState<{ token: string; label: string | null } | null>(null);
+  const [session, setSession] = useState<{ account: Account; profile: ProfileCache } | null>(null);
+  const account = session?.account ?? null;
+  const profileCache = session?.profile ?? null;
+  const { data: currentRole, failed: roleRefreshFailed } = useSyncExternalStore(
+    profileCache?.role.subscribe ?? subscribeToNothing,
+    profileCache?.role.getSnapshot ?? getEmptySnapshot,
+    getEmptySnapshot,
+  );
+  useEffect(() => {
+    if (profileCache) void profileCache.role.refresh();
+  }, [profileCache]);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [origin, setOrigin] = useState(collegePark);
@@ -2580,10 +2598,8 @@ function AppContent(): React.JSX.Element {
         if (API_URL) {
           const session = await readSession();
           if (session) {
-            const restored = session;
-            const favorites = await request("/favorites/", {}, restored.token);
-            const mine = await request("/reports/mine/", {}, restored.token);
-            setAccount(restored);
+            const { profile, favorites, mine } = await loadAccountData(session.token);
+            setSession({ account: session, profile });
             setSaved(favorites);
             setReports(mine);
           }
@@ -2709,6 +2725,7 @@ function AppContent(): React.JSX.Element {
         authorRole: response.author_role,
       };
       verified = !!response.verified_nearby;
+      void profileCache?.history.refresh(true);
     }
     const next = [report, ...reports];
     if (!API_URL)
@@ -2734,10 +2751,9 @@ function AppContent(): React.JSX.Element {
       const fieldError = e instanceof ApiError ? e.fields?.login?.[0] : undefined;
       throw fieldError ? new Error(fieldError) : e;
     }
-    const favorites = await request("/favorites/", {}, session.token);
-    const mine: Report[] = await request("/reports/mine/", {}, session.token);
+    const { profile, favorites, mine } = await loadAccountData(session.token);
     await saveSession(session);
-    setAccount(session);
+    setSession({ account: session, profile });
     setSaved(favorites);
     setReports((previous) => [
       ...mine,
@@ -2745,24 +2761,11 @@ function AppContent(): React.JSX.Element {
     ]);
     toast("Signed in");
   };
-  const token = account?.token;
-  const refreshRole = useCallback(() => {
-    if (!API_URL || !token) return;
-    void request("/auth/role/", {}, token)
-      .then(({ role: label }) => setRole({ token, label: label ?? null }))
-      .catch(() => {
-        // Keep what we had; the server checks the role again on every save anyway.
-      });
-  }, [token]);
-  useEffect(() => {
-    refreshRole();
-  }, [refreshRole]);
-  const currentRole = role && role.token === token ? role.label : undefined;
   const signOut = async () => {
     try {
       await request("/auth/sign-out/", { method: "POST" }, account?.token);
       await clearSession();
-      setAccount(null);
+      setSession(null);
       setSaved([]);
       setReports((previous) => previous.map((r) => ({ ...r, mine: false })));
       toast("Signed out");
@@ -2785,7 +2788,8 @@ function AppContent(): React.JSX.Element {
     account,
     role: currentRole,
     isStaff: !!API_URL && (currentRole === "Admin" || currentRole === "Staff"),
-    refreshRole,
+    roleRefreshFailed,
+    profileCache,
     origin,
     radius,
     reportVenue,
