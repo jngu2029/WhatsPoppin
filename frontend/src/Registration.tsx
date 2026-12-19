@@ -6,7 +6,7 @@ import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
 import { Eye, EyeOff, Info } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors as c, font as f } from "./theme";
-import { formatBirthDate, isAtLeast21, parseBirthDate, passwordError, emailError, resendLabel } from "./signup";
+import { formatBirthDate, isAtLeast18, parseBirthDate, passwordError, emailError, resendLabel } from "./signup";
 
 // Sign-up runs as three pages. The server holds the progress under signupToken
 // and only creates the account once the email is confirmed.
@@ -160,7 +160,7 @@ export default function Registration({
     }
     const dob = parseBirthDate(form.date_of_birth);
     if (!dob) e.date_of_birth = ["Enter a real date in MM/DD/YYYY format. It can’t be in the future."];
-    else if (!isAtLeast21(dob)) e.date_of_birth = ["You must be at least 21 to create an account."];
+    else if (!isAtLeast18(dob)) e.date_of_birth = ["You must be at least 18 to create an account."];
     const badPassword = passwordError(form.password);
     if (badPassword) e.password = [badPassword];
     if (!form.confirm_password) e.confirm_password = ["Re-enter your password."];
@@ -381,7 +381,7 @@ export default function Registration({
                 onChangeText: (v) => setForm((p) => ({ ...p, date_of_birth: formatBirthDate(v) })),
                 keyboardType: "number-pad",
                 placeholder: "MM/DD/YYYY",
-              }, "You must be at least 21.")}
+              }, "You must be at least 18.")}
               {field("password", "Password", {
                 value: form.password,
                 onChangeText: (v) => setForm((p) => ({ ...p, password: v })),

@@ -37,11 +37,11 @@ export function parseBirthDate(value: string, today = new Date()) {
   return iso;
 }
 
-export function isAtLeast21(iso: string, today = new Date()) {
+export function isAtLeast18(iso: string, today = new Date()) {
   const [year, month, day] = iso.split("-").map(Number);
   const beforeBirthday =
     today.getMonth() + 1 < month || (today.getMonth() + 1 === month && today.getDate() < day);
-  return today.getFullYear() - year - Number(beforeBirthday) >= 21;
+  return today.getFullYear() - year - Number(beforeBirthday) >= 18;
 }
 
 // Text for the resend button: a countdown while waiting, otherwise "Resend code".

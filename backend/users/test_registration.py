@@ -235,12 +235,12 @@ class RegistrationTests(APITestCase):
         self.assertFalse(User.objects.exists())
 
     @patch("users.serializers.timezone.localdate", return_value=date(2026, 11, 14))
-    def test_registration_opens_on_twenty_first_birthday(self, _):
+    def test_registration_opens_on_eighteenth_birthday(self, _):
         session = verified_session()
-        rejected = self.client.post(REGISTER_URL, details(session.token, date_of_birth="2005-11-15"), format="json")
+        rejected = self.client.post(REGISTER_URL, details(session.token, date_of_birth="2008-11-15"), format="json")
         self.assertEqual(rejected.status_code, 400)
-        self.assertIn("at least 21", rejected.data["date_of_birth"][0])
-        accepted = self.client.post(REGISTER_URL, details(session.token, date_of_birth="2005-11-14"), format="json")
+        self.assertIn("at least 18", rejected.data["date_of_birth"][0])
+        accepted = self.client.post(REGISTER_URL, details(session.token, date_of_birth="2008-11-14"), format="json")
         self.assertEqual(accepted.status_code, 201, accepted.data)
 
     def test_invalid_details(self):

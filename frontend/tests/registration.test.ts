@@ -18,7 +18,7 @@ test("rapid submissions send one request, and failure releases the form", async 
   await submit();
   assert.equal(calls, 2);
 });
-import { emailError, isAtLeast21, parseBirthDate, passwordError, resendLabel } from "../src/signup";
+import { emailError, isAtLeast18, parseBirthDate, passwordError, resendLabel } from "../src/signup";
 test("emails must look like real addresses", () => {
   assert.equal(emailError("Person@Example.com"), null);
   for (const bad of ["person", "person@", "@example.com", "person@example", "a b@example.com", " person@example.com", "person@example.com "])
@@ -28,13 +28,13 @@ test("passwords need 10 characters, an uppercase letter and a number", () => {
   assert.equal(passwordError("RiverCamping904"), null);
   for (const bad of ["Short1", "lowercase123", "NoNumbersHere"]) assert.ok(passwordError(bad), bad);
 });
-test("dates of birth must be real, not in the future, and 21+", () => {
+test("dates of birth must be real, not in the future, and 18+", () => {
   const today = new Date(2026, 10, 14);
   assert.equal(parseBirthDate("02/30/2000", today), null);
   assert.equal(parseBirthDate("2000-01-01", today), null);
   assert.equal(parseBirthDate("01/01/2999", today), null);
-  assert.equal(isAtLeast21(parseBirthDate("11/14/2005", today)!, today), true);
-  assert.equal(isAtLeast21(parseBirthDate("11/15/2005", today)!, today), false);
+  assert.equal(isAtLeast18(parseBirthDate("11/14/2008", today)!, today), true);
+  assert.equal(isAtLeast18(parseBirthDate("11/15/2008", today)!, today), false);
 });
 test("the resend button counts down, then shows the 30 minute wait", () => {
   const now = 1_000_000;

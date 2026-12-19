@@ -55,8 +55,8 @@ class RegistrationSerializer(serializers.ModelSerializer):
         if value > today:
             raise serializers.ValidationError("Date of birth cannot be in the future.")
         age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
-        if age < 21:
-            raise serializers.ValidationError("You must be at least 21 to create an account.")
+        if age < 18:
+            raise serializers.ValidationError("You must be at least 18 to create an account.")
         return value
 
     def validate(self, attrs):
