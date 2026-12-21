@@ -38,6 +38,11 @@ def env_required(name):
 
 SECRET_KEY = env_required("DJANGO_SECRET_KEY")
 GEOCODIO_ADDRESS_VALIDATION_API_KEY = os.environ.get("GEOCODIO_ADDRESS_VALIDATION_API_KEY", "").strip()
+R2_ACCOUNT_ID = os.environ.get("R2_ACCOUNT_ID", "").strip()
+R2_ACCESS_KEY_ID = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+R2_SECRET_ACCESS_KEY = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+R2_BUCKET_NAME = os.environ.get("R2_BUCKET_NAME", "").strip()
+R2_PUBLIC_DOMAIN = os.environ.get("R2_PUBLIC_DOMAIN", "").strip()
 DEBUG = env_bool("DEBUG", default=False)
 ALLOWED_HOSTS = [
     host.strip()

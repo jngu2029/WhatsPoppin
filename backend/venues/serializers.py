@@ -7,6 +7,7 @@ from reports.models import CrowdReport
 from reports.verification import is_nearby
 from venues.address_validation import geocode_venue_address
 from venues.models import Venue
+from venues.photos import photo_url
 
 
 class CrowdReportSerializer(serializers.ModelSerializer):
@@ -42,6 +43,7 @@ class CrowdReportSerializer(serializers.ModelSerializer):
 class VenueSerializer(serializers.ModelSerializer):
     reports = serializers.SerializerMethodField()
     crowd = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Venue
@@ -52,6 +54,9 @@ class VenueSerializer(serializers.ModelSerializer):
 
     def get_crowd(self, obj):
         return venue_consensus(obj.preview_reports)
+
+    def get_image_url(self, obj):
+        return photo_url(obj)
 
 
 class VenueAddressSerializer(serializers.ModelSerializer):
@@ -122,3 +127,6 @@ class VenueWriteSerializer(VenueAddressSerializer):
 
     def validate_description(self, value):
         return value.strip()
+
+    def to_representation(self, instance):
+        return {**super().to_representation(instance), "image_url": photo_url(instance)}

@@ -1528,17 +1528,20 @@ function VenueEditorScreen({ route }: { route: { params?: Routes["VenueEditor"] 
     );
   return (
     <VenueEditor
-      key={id ?? "new"}
+      key={`${store.account.username}:${id ?? "new"}`}
       id={id}
       token={store.account.token}
+      username={store.account.username}
       onSaved={async (venueId, created) => {
         // Reload first so the venue page has the new details (or the new venue) to show.
         await store.refresh();
+        if (!nav.isFocused()) return false;
         store.toast(created ? "Venue added" : "Changes saved");
         // A new venue opens its page; an edit goes back to where it was opened from.
         if (created) nav.replace("Venue", { id: venueId });
         else if (nav.canGoBack()) nav.goBack();
         else nav.replace("Venue", { id: venueId });
+        return true;
       }}
     />
   );

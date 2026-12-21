@@ -91,6 +91,33 @@ Set `GEOCODIO_ADDRESS_VALIDATION_API_KEY` in the repository root `.env` and rest
 Django. Use a Geocodio key with geocoding access. Saves require a precise US
 street-address match. A ZIP+4 entry also requests Geocodio's ZIP+4 data append.
 
+### Venue photo storage
+
+Create a Cloudflare R2 bucket dedicated to public venue photos and a bucket-scoped
+Object Read & Write credential. In the repository-root `.env`, set
+`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`,
+and `R2_PUBLIC_DOMAIN`. Use a Cloudflare custom hostname for production or
+the public `r2.dev` hostname for development. Enter the hostname without
+`https://`. Keep these settings out of the frontend environment. Django
+uploads the photos, so the bucket does not need browser upload CORS rules.
+
+Install the updated backend requirements and frontend packages, run Django
+migrations, and restart both servers. In **You → Manage venues**, open a venue
+or add one, choose a JPEG, PNG, or WebP up to 10 MB, and save. Existing photo
+links still display until replaced or removed. If you refresh or lose the
+connection, reopen the same editor in the same browser or app. It restores
+the local draft and checks for a completed save. **Check status and retry**
+reuses the previous submission ID if the upload needs to start again.
+When deploying behind a proxy, allow a request body larger than 10 MB to
+account for the file and form together.
+
+To find unused R2 files older than 24 hours, run
+`python manage.py cleanup_venue_photos` from `backend/`. Review the dry run,
+then add `--delete` to remove those objects. Schedule that command periodically
+in the deployment environment.
+
+### Run the connected app
+
 Complete the backend setup below, including migrations and `seed_dev_data`.
 Then create `frontend/.env` from `frontend/.env.example` and set:
 

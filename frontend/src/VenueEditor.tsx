@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Pressable,
@@ -14,12 +15,14 @@ import {
   View,
 } from "react-native";
 import { Clock3 } from "lucide-react-native";
+import { launchImageLibraryAsync, UIImagePickerPreferredAssetRepresentationMode } from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ApiError, request } from "./api";
+import { API_URL, ApiError, request, uploadVenue } from "./api";
 import { DAY_NAMES, formatTime, hoursLabel, parseTime, WeeklyHours } from "./hours";
 import { VenueTimePicker } from "./VenueTimePicker";
 import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
 import { colors as c, font as f } from "./theme";
+import { appendPhoto, deleteDraftPhoto, keepPhoto, newSubmissionId, previewPhoto, readDraft, writeDraft, type DraftPhoto } from "./venueDraft";
 
 // White knob on a purple track. activeThumbColor is the web's name for the "on" knob color.
 const switchColors = {
@@ -46,9 +49,20 @@ type Form = {
   listHours: boolean;
   days: Day[];
 };
-type Errors = Partial<Record<keyof Form | "hours" | `day${number}`, string>>;
+type Errors = Partial<Record<keyof Form | "hours" | "photo" | `day${number}`, string>>;
 
 type VenueAddress = Pick<Form, "address" | "city" | "state" | "zip_code">;
+type Draft = {
+  form: Form;
+  originalAddress: VenueAddress | null;
+  photo: DraftPhoto | null;
+  removePhoto: boolean;
+  submissionId?: string;
+};
+
+const makeDraft = (form: Form, editing = false): Draft => ({
+  form, originalAddress: editing ? venueAddress(form) : null, photo: null, removePhoto: false,
+});
 
 function venueAddress(form: VenueAddress): VenueAddress {
   return {
@@ -143,9 +157,6 @@ function check(form: Form): { body?: VenueAddress & Record<string, unknown>; err
   const cover = form.cover_fee.trim() === "" ? 0 : Number(form.cover_fee.replace(/^\$/, ""));
   if (!Number.isFinite(cover) || cover < 0 || cover >= 10000)
     errors.cover_fee = "Enter the cover in dollars, or 0 for no cover.";
-  const image = form.image_url.trim();
-  if (image && !/^https?:\/\/\S+\.\S+/i.test(image))
-    errors.image_url = "Use a full web address starting with https://";
   let hours: WeeklyHours | null = null;
   if (form.listHours) {
     const read = readHours(form.days);
@@ -160,7 +171,6 @@ function check(form: Form): { body?: VenueAddress & Record<string, unknown>; err
       description: form.description.trim(),
       ...address,
       cover_fee: cover.toFixed(2),
-      image_url: image,
       hours,
     },
   };
@@ -224,31 +234,113 @@ function Field({
 export function VenueEditor({
   id,
   token,
+  username,
   onSaved,
 }: {
   id?: number;
   token: string;
-  onSaved: (venueId: number, created: boolean) => void | Promise<void>;
+  username: string;
+  onSaved: (venueId: number, created: boolean) => Promise<boolean>;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
-  const [form, setForm] = useState<Form | null>(id ? null : blankForm());
+  const draftKey = `venue-draft-v1:${encodeURIComponent(API_URL ?? "")}:${username.toLowerCase()}:${id ?? "new"}`;
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const latestDraft = useRef<Draft | null>(null);
+  const form = draft?.form;
   const [loadError, setLoadError] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [banner, setBanner] = useState("");
   const [saving, setSaving] = useState(false);
   const [checkingAddress, setCheckingAddress] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [localPhotoUri, setLocalPhotoUri] = useState("");
+  const [draftWarning, setDraftWarning] = useState("");
   const [timePicker, setTimePicker] = useState<{ day: number; field: TimeField; title: string } | null>(null);
-  const savedAddress = useRef<VenueAddress | null>(null);
   const saveInFlight = useRef(false);
+  const pickerInFlight = useRef(false);
+  const queuedWrite = useRef<Promise<void>>(Promise.resolve());
+  const active = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
 
-  const load = useCallback(async () => {
-    if (!id) return;
-    setLoadError("");
+  const showDraft = useCallback((next: Draft | null) => {
+    latestDraft.current = next;
+    setDraft(next);
+  }, []);
+
+  const persist = useCallback((next: Draft | null, discardPhoto?: DraftPhoto | null) => {
+    const write = queuedWrite.current.catch(() => {}).then(() => writeDraft(draftKey, next));
+    queuedWrite.current = write;
+    void write.then(
+      () => {
+        if (discardPhoto) {
+          try { deleteDraftPhoto(discardPhoto); } catch { /* A local cleanup failure does not undo the save. */ }
+        }
+        if (active.current) setDraftWarning("");
+      },
+      () => {
+        if (active.current) setDraftWarning("Draft storage is unavailable. Your changes may be lost if you leave.");
+      },
+    );
+    return write;
+  }, [draftKey]);
+
+  const finish = useCallback(async (saved: { id: number }, photo?: DraftPhoto | null) => {
+    if (!active.current) return;
+    // Keep the submission recoverable while the venue list reloads before navigation.
+    if (await onSavedRef.current(saved.id, !id)) {
+      await persist(null, photo).catch(() => {});
+    }
+  }, [id, persist]);
+
+  const checkSubmission = useCallback(async (submissionId: string) => {
     try {
-      const loaded = formFromServer(await request(`/venues/${id}/`, {}, token));
-      savedAddress.current = loaded;
-      setForm(loaded);
+      return await request(`/venues/submissions/${submissionId}/`, {}, token) as { id: number };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }, [token]);
+
+  const load = useCallback(async (isCurrent = () => active.current) => {
+    setLoadError("");
+    let restored: Draft | null = null;
+    try {
+      restored = await readDraft<Draft>(draftKey);
+    } catch {
+      if (isCurrent()) setDraftWarning("Draft storage is unavailable on this device.");
+    }
+    if (!isCurrent()) return;
+    if (restored) {
+      if (restored.submissionId) {
+        saveInFlight.current = true;
+        setSaving(true);
+        showDraft(restored);
+        try {
+          const saved = await checkSubmission(restored.submissionId);
+          if (!isCurrent()) return;
+          if (saved) await finish(saved, restored.photo);
+          else setBanner("No completed save was found yet. Retry the same save when you’re online.");
+        } catch {
+          if (isCurrent()) setBanner("Couldn’t check whether the venue was saved. Try again when you’re online.");
+        } finally {
+          if (isCurrent()) {
+            saveInFlight.current = false;
+            setSaving(false);
+          }
+        }
+      } else {
+        showDraft(restored);
+        setBanner("Your unfinished venue draft was restored.");
+      }
+      return;
+    }
+    try {
+      const loaded = id ? formFromServer(await request(`/venues/${id}/`, {}, token)) : blankForm();
+      if (isCurrent()) showDraft(makeDraft(loaded, !!id));
     } catch (e) {
+      if (!isCurrent()) return;
       setLoadError(
         e instanceof ApiError && e.status === 404
           ? "This venue no longer exists."
@@ -257,12 +349,25 @@ export function VenueEditor({
             : "Couldn’t load this venue. Check your connection and try again.",
       );
     }
-  }, [id, token]);
+  }, [checkSubmission, draftKey, finish, id, showDraft, token]);
   useEffect(() => {
-    void load();
+    active.current = true;
+    let current = true;
+    void load(() => current);
+    return () => { current = false; active.current = false; };
   }, [load]);
 
-  if (!form)
+  useEffect(() => {
+    if (!draft?.photo) {
+      setLocalPhotoUri("");
+      return;
+    }
+    const preview = previewPhoto(draft.photo);
+    setLocalPhotoUri(preview.uri);
+    return preview.release;
+  }, [draft?.photo]);
+
+  if (!draft || !form)
     return (
       <View style={[styles.screen, styles.center]}>
         {loadError ? (
@@ -282,8 +387,16 @@ export function VenueEditor({
       </View>
     );
 
+  const edit = (patch: Partial<Draft>, discardPhoto?: DraftPhoto | null) => {
+    const current = latestDraft.current;
+    if (!current || current.submissionId || saveInFlight.current) return;
+    const next = { ...current, ...patch };
+    showDraft(next);
+    void persist(next, discardPhoto);
+  };
   const set = (patch: Partial<Form>) => {
-    setForm({ ...form, ...patch });
+    if (!latestDraft.current) return;
+    edit({ form: { ...latestDraft.current.form, ...patch } });
     setErrors((current) => {
       const next = { ...current };
       for (const key of Object.keys(patch)) delete next[key as keyof Errors];
@@ -291,20 +404,66 @@ export function VenueEditor({
     });
   };
   const setDay = (index: number, patch: Partial<Day>) => {
-    setForm((current) => current && {
-      ...current,
-      days: current.days.map((day, i) => (i === index ? { ...day, ...patch } : day)),
-    });
-    setErrors((current) => {
-      const next = { ...current };
-      delete next[`day${index}`];
-      delete next.hours;
-      return next;
+    const current = latestDraft.current?.form;
+    if (!current) return;
+    set({ days: current.days.map((day, i) => (i === index ? { ...day, ...patch } : day)) });
+    setErrors((previous) => {
+      const remaining = { ...previous };
+      delete remaining.hours;
+      delete remaining[`day${index}` as const];
+      return remaining;
     });
   };
+  const pickPhoto = async () => {
+    if (pickerInFlight.current || saveInFlight.current || latestDraft.current?.submissionId) return;
+    pickerInFlight.current = true;
+    setPicking(true);
+    try {
+      const result = await launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsMultipleSelection: false,
+        preferredAssetRepresentationMode: UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      });
+      if (!result.canceled) {
+        const photo = await keepPhoto(result.assets[0]);
+        if (active.current) {
+          edit({ photo, removePhoto: false }, latestDraft.current?.photo);
+          setErrors((current) => ({ ...current, photo: undefined }));
+        } else {
+          deleteDraftPhoto(photo);
+        }
+      }
+    } catch (error) {
+      setErrors((current) => ({ ...current, photo: error instanceof Error ? error.message : "Couldn’t open the photo." }));
+    } finally {
+      pickerInFlight.current = false;
+      setPicking(false);
+    }
+  };
+  const discardDraft = async () => {
+    const current = latestDraft.current;
+    if (!current || current.submissionId || saveInFlight.current || pickerInFlight.current) return;
+    saveInFlight.current = true;
+    setSaving(true);
+    try {
+      await persist(null, current.photo);
+      if (active.current) {
+        showDraft(null);
+        setErrors({});
+        setBanner("");
+        await load();
+      }
+    } catch {
+      setBanner("Couldn’t discard this draft. Try again.");
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
+  };
   const save = async () => {
-    if (saveInFlight.current) return;
-    const result = check(form);
+    const current = latestDraft.current;
+    if (!current || saveInFlight.current || pickerInFlight.current) return;
+    const result = check(current.form);
     setErrors(result.errors);
     setBanner("");
     if (!result.body) {
@@ -313,11 +472,19 @@ export function VenueEditor({
     }
     saveInFlight.current = true;
     setSaving(true);
+    setUploadProgress(null);
+    let sent = false;
     try {
       const address = venueAddress(result.body);
-      const previous = savedAddress.current;
-      if (!previous || address.address !== previous.address || address.city !== previous.city ||
-          address.state !== previous.state || address.zip_code !== previous.zip_code) {
+      const previous = current.originalAddress;
+      if (current.submissionId) {
+        const saved = await checkSubmission(current.submissionId);
+        if (saved) {
+          await finish(saved, current.photo);
+          return;
+        }
+      } else if (!previous || address.address !== previous.address || address.city !== previous.city ||
+                 address.state !== previous.state || address.zip_code !== previous.zip_code) {
         setCheckingAddress(true);
         await request("/venues/check-address/", {
           method: "POST",
@@ -325,22 +492,52 @@ export function VenueEditor({
         }, token);
         setCheckingAddress(false);
       }
-      const saved = await request(
-        id ? `/venues/${id}/` : "/venues/",
-        { method: id ? "PATCH" : "POST", body: JSON.stringify(result.body) },
-        token,
-      );
-      await onSaved(saved.id, !id);
+      if (!active.current) return;
+      const submissionId = current.submissionId ?? newSubmissionId();
+      const body = new FormData();
+      body.append("submission_id", submissionId);
+      body.append("venue", JSON.stringify({
+        ...result.body,
+        photo_action: current.photo ? "replace" : current.removePhoto ? "remove" : "keep",
+      }));
+      if (current.photo) appendPhoto(body, current.photo);
+      const pending = { ...current, submissionId };
+      await persist(pending);
+      if (!active.current) return;
+      showDraft(pending);
+      sent = true;
+      const path = id ? `/venues/${id}/` : "/venues/";
+      const method = id ? "PATCH" : "POST";
+      const saved = current.photo
+        ? await uploadVenue(path, method, body, token, (progress) => {
+            if (active.current) setUploadProgress(progress);
+          })
+        : await request(path, { method, body }, token, 90_000);
+      await finish(saved, current.photo);
     } catch (e) {
+      if (!active.current) return;
+      if (e instanceof ApiError && sent && (
+        (!current.submissionId && [400, 404, 413, 415].includes(e.status)) ||
+        e.code === "venue_submission_rejected" || e.code === "venue_photo_storage_unavailable"
+      )) {
+        const editable = { ...current, submissionId: undefined };
+        showDraft(editable);
+        void persist(editable);
+      }
       if (e instanceof ApiError && e.status === 400) {
         setErrors(serverErrors(e.fields));
-        setBanner("Fix the highlighted fields, then save again.");
+        setBanner(e.fields.detail ? e.message : "Fix the highlighted fields, then save again.");
       } else if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setBanner("Only staff and admin accounts can add or edit venues.");
-      } else if (e instanceof ApiError && e.status === 503) {
+      } else if (e instanceof ApiError && e.status === 413) {
+        setErrors({ photo: "The server rejected this file size. Choose a smaller photo." });
+        setBanner("Choose a smaller photo and save again.");
+      } else if (e instanceof ApiError && [404, 409, 503].includes(e.status)) {
         setBanner(e.message);
+      } else if (sent || current.submissionId) {
+        setBanner("The save may have finished. Retry to check its status before sending it again.");
       } else {
-        setBanner("Couldn’t save. Check your connection and try again.");
+        setBanner("Couldn’t start saving. Check your connection and draft storage, then try again.");
       }
     } finally {
       saveInFlight.current = false;
@@ -352,6 +549,12 @@ export function VenueEditor({
   // Shows what the venue page would say, once every open day's times read correctly.
   const typedHours = readHours(form.days);
   const previewHours = Object.keys(typedHours.errors).length ? null : typedHours.hours;
+  const locked = saving || !!draft.submissionId || picking;
+  const photoUri = draft.photo ? localPhotoUri : draft.removePhoto ? "" : form.image_url;
+  const savingLabel = checkingAddress ? "Checking address…"
+    : uploadProgress === 100 ? "Processing photo and saving…"
+    : uploadProgress !== null ? `Uploading photo… ${uploadProgress}%`
+    : draft.photo ? "Saving with photo…" : "Saving…";
 
   return (
     <KeyboardAvoidingView behavior={keyboardAvoidBehavior} style={styles.screen}>
@@ -366,6 +569,7 @@ export function VenueEditor({
           },
         ]}
       >
+        <View pointerEvents={locked ? "none" : "auto"} style={styles.fields}>
         <Text style={styles.sectionTitle}>About</Text>
         <Field
           label="Venue name (required)"
@@ -434,18 +638,23 @@ export function VenueEditor({
           error={errors.cover_fee}
           keyboardType="decimal-pad"
         />
-        <Field
-          label="Photo link"
-          hint="Optional. A web address for the venue's photo."
-          value={form.image_url}
-          onChangeText={(image_url) => set({ image_url })}
-          error={errors.image_url}
-          placeholder="https://"
-          keyboardType="url"
-          autoCapitalize="none"
-          autoCorrect={false}
-          maxLength={500}
-        />
+        <View style={styles.fieldGroup}>
+          <Text style={styles.label}>Venue photo</Text>
+          {photoUri ? <Image source={{ uri: photoUri }} style={styles.photo} accessibilityLabel="Venue photo preview" /> : null}
+          <Text style={styles.hint}>Optional. JPEG, PNG or WebP, up to 10 MB.</Text>
+          <View style={styles.row}>
+            <Pressable disabled={locked} accessibilityRole="button" onPress={() => void pickPhoto()} style={styles.secondary}>
+              <Text style={styles.secondaryText}>{picking ? "Opening photos…" : photoUri ? "Replace photo" : "Choose photo"}</Text>
+            </Pressable>
+            {(draft.photo || (form.image_url && !draft.removePhoto)) && (
+              <Pressable disabled={locked} accessibilityRole="button"
+                onPress={() => edit({ photo: null, removePhoto: !!form.image_url }, draft.photo)} style={styles.secondary}>
+                <Text style={styles.secondaryText}>Remove photo</Text>
+              </Pressable>
+            )}
+          </View>
+          {errors.photo && <Text style={styles.error} accessibilityLiveRegion="polite">{errors.photo}</Text>}
+        </View>
 
         <Text style={styles.sectionTitle}>Hours</Text>
         <View style={styles.switchRow}>
@@ -469,7 +678,7 @@ export function VenueEditor({
               accessibilityRole="button"
               onPress={() => {
                 const monday = form.days[0];
-                setForm({ ...form, days: form.days.map(() => ({ ...monday })) });
+                set({ days: form.days.map(() => ({ ...monday })) });
                 setErrors(({ hours, ...rest }) =>
                   Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith("day"))),
                 );
@@ -526,7 +735,9 @@ export function VenueEditor({
           </>
         )}
         {errors.hours && <Text style={styles.error}>{errors.hours}</Text>}
+        </View>
 
+        {draftWarning ? <Text style={styles.error} accessibilityLiveRegion="polite">{draftWarning}</Text> : null}
         {banner ? (
           <Text style={[styles.error, { marginTop: 24 }]} accessibilityLiveRegion="polite">
             {banner}
@@ -534,7 +745,7 @@ export function VenueEditor({
         ) : null}
         <Pressable
           accessibilityRole="button"
-          disabled={saving}
+          disabled={saving || picking}
           onPress={() => void save()}
           style={({ pressed }) => [
             styles.button,
@@ -544,9 +755,15 @@ export function VenueEditor({
         >
           {saving && <ActivityIndicator color={c.white} />}
           <Text style={styles.buttonText}>
-            {checkingAddress ? "Checking address…" : saving ? "Saving…" : id ? "Save changes" : "Add venue"}
+            {saving ? savingLabel : draft.submissionId ? "Check status and retry" : id ? "Save changes" : "Add venue"}
           </Text>
         </Pressable>
+        {!draft.submissionId && (
+          <Pressable disabled={locked} accessibilityRole="button"
+            onPress={() => void discardDraft()} style={styles.secondary}>
+            <Text style={styles.secondaryText}>Discard draft</Text>
+          </Pressable>
+        )}
       </ScrollView>
       {timePicker && (
         <VenueTimePicker
@@ -567,6 +784,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: c.background },
   center: { alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   page: { width: "100%", maxWidth: 560, alignSelf: "center", paddingTop: 8, gap: 16 },
+  fields: { gap: 16 },
+  photo: { width: "100%", height: 180, borderRadius: 8, backgroundColor: c.border },
   sectionTitle: {
     fontFamily: f.bold,
     fontSize: 17,

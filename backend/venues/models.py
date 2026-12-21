@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 
@@ -50,6 +51,7 @@ class Venue(models.Model):
         help_text="Cover charge in US dollars.",
     )
     image_url = models.URLField(max_length=500, blank=True)
+    photo_key = models.CharField(max_length=255, blank=True, editable=False)
     hours = models.JSONField(
         null=True,
         blank=True,
@@ -85,3 +87,18 @@ class Venue(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class VenueSubmission(models.Model):
+    """Record a completed save even if the client missed the response."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    key = models.UUIDField()
+    fingerprint = models.CharField(max_length=64)
+    target_id = models.PositiveBigIntegerField(null=True)
+    saved_id = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "key"], name="venue_submission_user_key_unique"),
+        ]
