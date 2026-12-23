@@ -62,6 +62,11 @@ export function previewPhoto(photo: DraftPhoto) {
   return { uri, release: () => URL.revokeObjectURL(uri) };
 }
 
+export function hasPhoto(_photo: DraftPhoto) {
+  // IndexedDB stores the file inside the draft record itself.
+  return true;
+}
+
 export function appendPhoto(data: FormData, photo: DraftPhoto) {
   data.append("photo", photo.file, photo.file.name);
 }

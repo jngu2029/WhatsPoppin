@@ -20,9 +20,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { API_URL, ApiError, request, uploadVenue } from "./api";
 import { DAY_NAMES, formatTime, hoursLabel, parseTime, WeeklyHours } from "./hours";
 import { VenueTimePicker } from "./VenueTimePicker";
+import { changedFields } from "./venueChanges";
 import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
 import { colors as c, font as f } from "./theme";
-import { appendPhoto, deleteDraftPhoto, keepPhoto, newSubmissionId, previewPhoto, readDraft, writeDraft, type DraftPhoto } from "./venueDraft";
+import { appendPhoto, deleteDraftPhoto, hasPhoto, keepPhoto, newSubmissionId, previewPhoto, readDraft, writeDraft, type DraftPhoto } from "./venueDraft";
 
 // White knob on a purple track. activeThumbColor is the web's name for the "on" knob color.
 const switchColors = {
@@ -54,14 +55,17 @@ type Errors = Partial<Record<keyof Form | "hours" | "photo" | `day${number}`, st
 type VenueAddress = Pick<Form, "address" | "city" | "state" | "zip_code">;
 type Draft = {
   form: Form;
-  originalAddress: VenueAddress | null;
+  // The venue as it was loaded. Null when adding one.
+  original: Form | null;
   photo: DraftPhoto | null;
   removePhoto: boolean;
   submissionId?: string;
+  // An unlocked save keeps its ID, so the server can't apply it twice.
+  reuseId?: string;
 };
 
 const makeDraft = (form: Form, editing = false): Draft => ({
-  form, originalAddress: editing ? venueAddress(form) : null, photo: null, removePhoto: false,
+  form, original: editing ? form : null, photo: null, removePhoto: false,
 });
 
 function venueAddress(form: VenueAddress): VenueAddress {
@@ -132,6 +136,18 @@ function readHours(days: Day[]): { hours: WeeklyHours; errors: Errors } {
   return { hours, errors };
 }
 
+// The form's values the way the server stores them.
+function formBody(form: Form): VenueAddress & Record<string, unknown> {
+  const cover = form.cover_fee.trim() === "" ? 0 : Number(form.cover_fee.replace(/^\$/, ""));
+  return {
+    name: form.name.trim(),
+    description: form.description.trim(),
+    ...venueAddress(form),
+    cover_fee: cover.toFixed(2),
+    hours: form.listHours ? readHours(form.days).hours : null,
+  };
+}
+
 // Checks the form in the app first, so most mistakes show up without a round trip.
 // Returns the request body, or the errors to show under each box.
 function check(form: Form): { body?: VenueAddress & Record<string, unknown>; errors: Errors } {
@@ -157,23 +173,9 @@ function check(form: Form): { body?: VenueAddress & Record<string, unknown>; err
   const cover = form.cover_fee.trim() === "" ? 0 : Number(form.cover_fee.replace(/^\$/, ""));
   if (!Number.isFinite(cover) || cover < 0 || cover >= 10000)
     errors.cover_fee = "Enter the cover in dollars, or 0 for no cover.";
-  let hours: WeeklyHours | null = null;
-  if (form.listHours) {
-    const read = readHours(form.days);
-    hours = read.hours;
-    Object.assign(errors, read.errors);
-  }
+  if (form.listHours) Object.assign(errors, readHours(form.days).errors);
   if (Object.keys(errors).length) return { errors };
-  return {
-    errors,
-    body: {
-      name: form.name.trim(),
-      description: form.description.trim(),
-      ...address,
-      cover_fee: cover.toFixed(2),
-      hours,
-    },
-  };
+  return { errors, body: formBody(form) };
 }
 
 // The server answers with a list of messages for each field it rejected.
@@ -476,15 +478,14 @@ export function VenueEditor({
     let sent = false;
     try {
       const address = venueAddress(result.body);
-      const previous = current.originalAddress;
+      const original = current.original && formBody(current.original);
       if (current.submissionId) {
         const saved = await checkSubmission(current.submissionId);
         if (saved) {
           await finish(saved, current.photo);
           return;
         }
-      } else if (!previous || address.address !== previous.address || address.city !== previous.city ||
-                 address.state !== previous.state || address.zip_code !== previous.zip_code) {
+      } else if (!original || "address" in changedFields(result.body, original)) {
         setCheckingAddress(true);
         await request("/venues/check-address/", {
           method: "POST",
@@ -493,11 +494,25 @@ export function VenueEditor({
         setCheckingAddress(false);
       }
       if (!active.current) return;
-      const submissionId = current.submissionId ?? newSubmissionId();
+      // Without its photo file this save can never be resent, so unlock the form.
+      if (current.photo && !hasPhoto(current.photo)) {
+        const editable = {
+          ...current,
+          photo: null,
+          submissionId: undefined,
+          reuseId: current.submissionId ?? current.reuseId,
+        };
+        showDraft(editable);
+        void persist(editable);
+        setErrors({ photo: "The draft photo is missing. Choose it again." });
+        setBanner("Your changes weren’t saved. Choose the photo again, or save without a new one.");
+        return;
+      }
+      const submissionId = current.submissionId ?? current.reuseId ?? newSubmissionId();
       const body = new FormData();
       body.append("submission_id", submissionId);
       body.append("venue", JSON.stringify({
-        ...result.body,
+        ...(original ? changedFields(result.body, original) : result.body),
         photo_action: current.photo ? "replace" : current.removePhoto ? "remove" : "keep",
       }));
       if (current.photo) appendPhoto(body, current.photo);

@@ -32,8 +32,11 @@ export function previewPhoto(photo: DraftPhoto) {
   return { uri: photo.uri, release: () => {} };
 }
 
+export function hasPhoto(photo: DraftPhoto) {
+  return new File(photo.uri).exists;
+}
+
 export function appendPhoto(data: FormData, photo: DraftPhoto) {
-  if (!new File(photo.uri).exists) throw new Error("The draft photo is missing. Choose it again.");
   data.append("photo", { uri: photo.uri, name: photo.name, type: photo.mimeType } as unknown as Blob);
 }
 
