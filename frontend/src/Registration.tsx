@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, ActivityIndicator, KeyboardAvoidingView } from "react-native";
-import { API_URL, ApiError, request } from "./api";
+import { ApiError, request } from "./api";
 import { submissionGuard } from "./submissionGuard";
 import { keyboardAvoidBehavior, keyboardScrollProps } from "./keyboard";
-import { Eye, EyeOff, Info } from "lucide-react-native";
+import { Eye, EyeOff } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors as c, font as f } from "./theme";
 import { formatBirthDate, isAtLeast18, parseBirthDate, passwordError, emailError, resendLabel } from "./signup";
@@ -75,7 +75,7 @@ export default function Registration({
 
   // Runs one request at a time and turns server errors into messages on the page.
   const run = async (action: () => Promise<void>) => {
-    if (!API_URL || !flight.current.enter()) return;
+    if (!flight.current.enter()) return;
     setBusy(true);
     setMessage("");
     try {
@@ -282,7 +282,7 @@ export default function Registration({
   };
 
   const primary = (label: string, onPress: () => void, disabled = false) => {
-    const off = disabled || busy || !API_URL;
+    const off = disabled || busy;
     return (
       <Pressable
         accessibilityRole="button"
@@ -319,14 +319,6 @@ export default function Registration({
           <Text accessibilityRole="header" style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
         </View>
-        {!API_URL && (
-          <View style={styles.notice}>
-            <Info size={20} color={c.accent} />
-            <Text style={[styles.body, { flex: 1 }]}>
-              Account creation is unavailable in sample preview. You can still explore venues and save spots on this device.
-            </Text>
-          </View>
-        )}
         {message ? (
           <View style={styles.notice}>
             <Text accessibilityRole="alert" style={[styles.body, { flex: 1 }]}>{message}</Text>

@@ -30,6 +30,7 @@ import {
 } from "react-native";
 import {
   SafeAreaProvider,
+  SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -42,7 +43,6 @@ import {
   Manrope_700Bold,
   Manrope_800ExtraBold,
 } from "@expo-google-fonts/manrope";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import {
   NavigationContainer,
@@ -95,8 +95,6 @@ import {
   Venue,
   Report,
   ServerCrowd,
-  demoVenues,
-  seedReports,
   collegePark,
   crowdSummary,
   crowdTrendBuckets,
@@ -213,7 +211,6 @@ type Routes = {
 };
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
-const STORAGE = "whatspoppin-preview-v1";
 const LOGO = require("./assets/logo.png");
 // How long saving/unsaving a venue waits before it can be pressed again.
 const SAVE_COOLDOWN_MS = 500;
@@ -597,16 +594,7 @@ function Brand({
         <Copy accessibilityRole="header" style={s.wordmark} numberOfLines={1}>
           {pageTitle ?? headerTitle ?? "WhatsPoppin"}
         </Copy>
-        <View style={[s.brandSide, { alignItems: "flex-end" }]}>
-          {!API_URL && (
-            <View style={s.previewTag}>
-              <View style={s.previewDot} />
-              <Copy style={s.previewText} numberOfLines={1}>
-                Sample preview
-              </Copy>
-            </View>
-          )}
-        </View>
+        <View style={s.brandSide} />
       </View>
     </View>
   );
@@ -1027,9 +1015,7 @@ function VenueDiscovery({ savedOnly = false }: { savedOnly?: boolean }): React.J
                 ))}
               </View>
               <Copy style={[s.small, { textAlign: "center", marginTop: 12 }]}>
-                {API_URL
-                  ? "Tap a marker to see the venue."
-                  : "Sample reports and locations. Tap a marker for details."}
+                Tap a marker to see the venue.
               </Copy>
             </View>
           )}
@@ -1425,11 +1411,7 @@ function RecentReport({ report: r }: { report: Report }): React.JSX.Element {
       </View>
       <View style={{ flex: 1 }}>
         <Copy style={s.factValue}>
-          {r.mine
-            ? "Your report"
-            : API_URL
-              ? r.authorRole ?? "Community member"
-              : "Sample community member"}
+          {r.mine ? "Your report" : r.authorRole ?? "Community member"}
         </Copy>
         <Copy style={s.small}>
           {ageLabel(
@@ -1637,11 +1619,6 @@ function VenueDetail({ route }: any): React.JSX.Element {
                 venue={venue}
                 style={{ width: "100%", height: "100%", borderRadius: 12 }}
               />
-              {!API_URL && (
-                <View style={s.photoCaption}>
-                  <Copy style={s.photoCaptionText}>Illustrative photo</Copy>
-                </View>
-              )}
             </View>
             <View style={s.detailHeading}>
               <View style={{ flex: 1 }}>
@@ -1806,15 +1783,6 @@ function VenueDetail({ route }: any): React.JSX.Element {
                 </Pressable>
               )}
             </View>
-            {!API_URL && (
-              <View style={s.sampleNote}>
-                <Info color={c.muted} size={16} />
-                <Copy style={[s.small, { flex: 1 }]}>
-                  Preview data: crowd levels, hours, cover, and venue locations
-                  are illustrative.
-                </Copy>
-              </View>
-            )}
           </View>
         </View>
       </ScrollView>
@@ -1961,70 +1929,68 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
       )}
       {!store.account && (
         <View style={s.guestAuth}>
-          <Copy accessibilityRole="header" style={[s.title, { marginBottom: 12 }]}>{API_URL ? "Sign In" : "Sample Preview"}</Copy>
-          {API_URL && (
-            <View style={{ gap: 12 }}>
-              <Copy style={s.factValue}>Username or email</Copy>
+          <Copy accessibilityRole="header" style={[s.title, { marginBottom: 12 }]}>Sign In</Copy>
+          <View style={{ gap: 12 }}>
+            <Copy style={s.factValue}>Username or email</Copy>
+            <TextInput
+              accessibilityLabel="Username or email"
+              value={username}
+              onChangeText={setUsername}
+              style={s.field}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="username"
+              keyboardType="email-address"
+            />
+            <Copy style={s.factValue}>Password</Copy>
+            <View>
               <TextInput
-                accessibilityLabel="Username or email"
-                value={username}
-                onChangeText={setUsername}
-                style={s.field}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="username"
-                keyboardType="email-address"
+                accessibilityLabel="Password"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                style={[s.field, s.fieldWithEye]}
+                autoComplete="current-password"
               />
-              <Copy style={s.factValue}>Password</Copy>
-              <View>
-                <TextInput
-                  accessibilityLabel="Password"
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry={!showPassword}
-                  style={[s.field, s.fieldWithEye]}
-                  autoComplete="current-password"
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={showPassword ? "Hide password" : "Show password"}
-                  onPress={() => setShowPassword((shown) => !shown)}
-                  style={({ pressed }) => [s.eye, pressed && s.pressed]}
-                >
-                  {showPassword ? <EyeOff size={20} color={c.accent} /> : <Eye size={20} color={c.accent} />}
-                </Pressable>
-              </View>
-              {error ? (
-                <Copy accessibilityRole="alert" style={{ color: c.packed }}>
-                  {error}
-                </Copy>
-              ) : null}
-              <Button
-                busy={busy}
-                disabled={!username || !password}
-                onPress={async () => {
-                  const invalid = signInIdentifierError(username);
-                  if (invalid) {
-                    setError(invalid);
-                    return;
-                  }
-                  setBusy(true);
-                  setError("");
-                  try {
-                    await store.signIn(username.trim(), password);
-                    setPassword("");
-                    setShowPassword(false);
-                  } catch (e) {
-                    setError((e as Error).message);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+                onPress={() => setShowPassword((shown) => !shown)}
+                style={({ pressed }) => [s.eye, pressed && s.pressed]}
               >
-                Sign in
-              </Button>
+                {showPassword ? <EyeOff size={20} color={c.accent} /> : <Eye size={20} color={c.accent} />}
+              </Pressable>
             </View>
-          )}
+            {error ? (
+              <Copy accessibilityRole="alert" style={{ color: c.packed }}>
+                {error}
+              </Copy>
+            ) : null}
+            <Button
+              busy={busy}
+              disabled={!username || !password}
+              onPress={async () => {
+                const invalid = signInIdentifierError(username);
+                if (invalid) {
+                  setError(invalid);
+                  return;
+                }
+                setBusy(true);
+                setError("");
+                try {
+                  await store.signIn(username.trim(), password);
+                  setPassword("");
+                  setShowPassword(false);
+                } catch (e) {
+                  setError((e as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Sign in
+            </Button>
+          </View>
           <Button outline disabled={busy} onPress={() => setRegister(true)}>Create account</Button>
         </View>
       )}
@@ -2138,14 +2104,6 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
         >
           Sign out
         </Button>
-      )}
-      {!API_URL && (
-        <View style={[s.sampleNote, { marginTop: 12 }]}>
-          <Info size={18} color={c.muted} />
-          <Copy style={[s.small, { flex: 1 }]}>
-            Sample preview. Account features require a connection to WhatsPoppin.
-          </Copy>
-        </View>
       )}
       {store.account && <Copy style={[s.tiny, { textAlign: "center", marginTop: 16 }]}>
         WhatsPoppin · College Park
@@ -2381,9 +2339,7 @@ function ReportSheet(): React.JSX.Element {
             Share crowd report
           </Button>
           <Copy style={[s.tiny, { textAlign: "center", marginTop: 12 }]}>
-            {API_URL
-              ? "Only report if you’re at the venue. We check your location once to confirm that, and don’t save it."
-              : "Preview report · saved on this device"}
+            Only report if you’re at the venue. We check your location once to confirm that, and don’t save it.
           </Copy>
         </>
       )}
@@ -2522,7 +2478,7 @@ function MainTabs(): React.JSX.Element {
 }
 function AppContent(): React.JSX.Element {
   const reducedMotion = useReducedMotion();
-  const [venues, setVenues] = useState<Venue[]>(API_URL ? [] : demoVenues);
+  const [venues, setVenues] = useState<Venue[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [crowd, setCrowd] = useState<Record<number, ServerCrowd>>({});
   const [saved, setSaved] = useState<number[]>([]);
@@ -2573,19 +2529,15 @@ function AppContent(): React.JSX.Element {
     setRefreshing(true);
     setError("");
     try {
-      if (API_URL) {
-        const data = await loadVenues();
-        setVenues(data.venues);
-        setCrowd(data.crowd);
-        setReports((previous) =>
-          data.reports.map((r) => ({
-            ...r,
-            mine: previous.some((p) => p.id === r.id && p.mine),
-          })),
-        );
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
+      const data = await loadVenues();
+      setVenues(data.venues);
+      setCrowd(data.crowd);
+      setReports((previous) =>
+        data.reports.map((r) => ({
+          ...r,
+          mine: previous.some((p) => p.id === r.id && p.mine),
+        })),
+      );
     } catch (e) {
       setError(
         "Couldn’t load current reports. Check your connection and try again.",
@@ -2598,48 +2550,22 @@ function AppContent(): React.JSX.Element {
   useEffect(() => {
     void (async () => {
       try {
-        if (API_URL) {
-          const session = await readSession();
-          if (session) {
-            const { profile, favorites, mine } = await loadAccountData(session.token);
-            setSession({ account: session, profile });
-            setSaved(favorites);
-            setReports(mine);
-          }
-          await refresh();
-        } else {
-          const raw = await AsyncStorage.getItem(STORAGE);
-          if (raw) {
-            const data = JSON.parse(raw);
-            setReports(data.reports);
-            setSaved(data.saved);
-          } else {
-            setReports(seedReports());
-            setSaved([1, 2]);
-          }
-          setReady(true);
+        const restored = await readSession();
+        if (restored) {
+          const { profile, favorites, mine } = await loadAccountData(restored.token);
+          setSession({ account: restored, profile });
+          setSaved(favorites);
+          setReports(mine);
         }
       } catch {
-        setReports(API_URL ? [] : seedReports());
-        setReady(true);
-        if (API_URL) await refresh();
+        // Browsing is public, so a session restore failure can still load venues.
       }
+      await refresh();
     })();
   }, []);
-  useEffect(() => {
-    if (!ready || API_URL) return;
-    void AsyncStorage.setItem(
-      STORAGE,
-      JSON.stringify({ reports, saved }),
-    ).catch(() =>
-      toast(
-        "Couldn’t save on this device. Your changes may not survive a reload.",
-      ),
-    );
-  }, [reports, saved, ready]);
   const saveCooldowns = useRef(new Map<number, number>());
   const toggleSave = async (id: number) => {
-    if (API_URL && !account) {
+    if (!account) {
       setAuthPrompt("save");
       return;
     }
@@ -2649,12 +2575,11 @@ function AppContent(): React.JSX.Element {
     cooldowns.set(id, Infinity);
     const wasSaved = saved.includes(id);
     try {
-      if (API_URL)
-        await request(
-          `/favorites/${id}/`,
-          { method: wasSaved ? "DELETE" : "PUT" },
-          account!.token,
-        );
+      await request(
+        `/favorites/${id}/`,
+        { method: wasSaved ? "DELETE" : "PUT" },
+        account.token,
+      );
       setSaved((previous) =>
         wasSaved ? previous.filter((value) => value !== id) : [...previous, id],
       );
@@ -2690,55 +2615,41 @@ function AppContent(): React.JSX.Element {
     wait: number | null,
   ): Promise<boolean | null> => {
     if (!reportVenue) return null;
-    if (API_URL && !account) {
+    if (!account) {
       setReportVenue(null);
       setAuthPrompt("report");
       return null;
     }
-    const position = API_URL ? await reporterPosition() : null;
-    let verified: boolean | null = null;
-    let report: Report = {
-      id: `local-${Date.now()}`,
+    const position = await reporterPosition();
+    const response = await request(
+      "/reports/",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          venue: reportVenue.id,
+          crowd_level: levels[level].backend,
+          wait_time: wait ?? 5,
+          // Used once by the server to set verified_nearby.
+          ...(position ?? {}),
+        }),
+      },
+      account.token,
+    );
+    const verified = !!response.verified_nearby;
+    const report: Report = {
+      id: String(response.id),
       venueId: reportVenue.id,
       level,
       wait,
-      createdAt: new Date().toISOString(),
+      createdAt: response.created_at,
+      verified,
+      authorRole: response.author_role,
       mine: true,
     };
-    if (API_URL) {
-      const response = await request(
-        "/reports/",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            venue: reportVenue.id,
-            crowd_level: levels[level].backend,
-            wait_time: wait ?? 5,
-            // Used once by the server to set verified_nearby; not stored.
-            ...(position ?? {}),
-          }),
-        },
-        account!.token,
-      );
-      report = {
-        ...report,
-        id: String(response.id),
-        createdAt: response.created_at,
-        verified: !!response.verified_nearby,
-        authorRole: response.author_role,
-      };
-      verified = !!response.verified_nearby;
-      void profileCache?.history.refresh(true);
-    }
-    const next = [report, ...reports];
-    if (!API_URL)
-      await AsyncStorage.setItem(
-        STORAGE,
-        JSON.stringify({ reports: next, saved }),
-      );
-    setReports(next);
+    void profileCache?.history.refresh(true);
+    setReports((previous) => [report, ...previous]);
     // Pull the server's updated crowd level, which now includes this report.
-    if (API_URL) void refresh();
+    void refresh();
     return verified;
   };
   // `login` is a username or an email address.
@@ -2790,7 +2701,7 @@ function AppContent(): React.JSX.Element {
     refreshing,
     account,
     role: currentRole,
-    isStaff: !!API_URL && (currentRole === "Admin" || currentRole === "Staff"),
+    isStaff: currentRole === "Admin" || currentRole === "Staff",
     roleRefreshFailed,
     profileCache,
     origin,
@@ -2808,7 +2719,7 @@ function AppContent(): React.JSX.Element {
     setPicker,
     setLocationSheet,
     openReport: (v) => {
-      if (API_URL && !account) setAuthPrompt("report");
+      if (!account) setAuthPrompt("report");
       else if (v) setReportVenue(v);
       else setPicker(true);
     },
@@ -2965,7 +2876,15 @@ export default function App(): React.JSX.Element {
             backgroundColor: c.background,
           }}
         >
-          <AppContent />
+          {API_URL ? <AppContent /> : (
+            <SafeAreaView style={{ flex: 1, justifyContent: "center" }}>
+              <Empty
+                icon={Info}
+                title="Backend URL missing"
+                detail="Set EXPO_PUBLIC_API_URL in frontend/.env to your Django API URL (ending in /api), then restart Expo."
+              />
+            </SafeAreaView>
+          )}
         </View>
       </View>
     </SafeAreaProvider>
@@ -3023,9 +2942,6 @@ const s = StyleSheet.create({
     textAlign: "center",
     paddingHorizontal: 8,
   },
-  previewTag: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
-  previewDot: { width: 6, height: 6, backgroundColor: c.cta, borderRadius: 3 },
-  previewText: { fontSize: 11, color: c.onPrimaryMuted, fontFamily: f.medium },
   locationBlock: { flexShrink: 1, minWidth: 0, paddingTop: 4 },
   locationControls: { flexDirection: "row", alignItems: "center" },
   locationFilterButton: {
@@ -3382,16 +3298,6 @@ const s = StyleSheet.create({
     borderRadius: 12,
     overflow: "hidden",
   },
-  photoCaption: {
-    position: "absolute",
-    bottom: 10,
-    right: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    backgroundColor: c.photoScrim,
-    borderRadius: 4,
-  },
-  photoCaptionText: { fontSize: 10, color: c.white, lineHeight: 17 },
   detailHeading: {
     flexDirection: "row",
     gap: 8,
@@ -3520,14 +3426,6 @@ const s = StyleSheet.create({
     backgroundColor: c.accentLight,
     alignItems: "center",
     justifyContent: "center",
-  },
-  sampleNote: {
-    flexDirection: "row",
-    gap: 10,
-    marginTop: 20,
-    backgroundColor: c.accentLight,
-    padding: 16,
-    borderRadius: 8,
   },
   detailCta: {
     position: "absolute",

@@ -1,5 +1,5 @@
 import { Venue, Report, ServerCrowd, backendLevel } from "./data";
-export const API_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "");
+export const API_URL = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, "");
 export type Account = { username: string; first_name: string; token: string };
 export class ApiError extends Error {
   constructor(message: string, public fields: Record<string, string[]> = {}, public status = 0, public code?: string) { super(message); }

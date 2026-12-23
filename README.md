@@ -52,9 +52,11 @@ The Expo app includes Nearby, map/list views, venue details, search, saved spots
 quick crowd reporting, and a profile with report history. The original Figma
 exports remain in `design/`.
 
-## Run the app preview
+## Run the app
 
-Node.js 22.13 or newer is required. From the repository root:
+Node.js 22.13 or newer is required. Start Django and set
+`EXPO_PUBLIC_API_URL` in `frontend/.env` as described in
+[Connect the Django API](#connect-the-django-api). Then, from the repository root:
 
 ```powershell
 cd frontend
@@ -62,16 +64,13 @@ npm install
 npm run web
 ```
 
-Open [the mobile app demo](http://localhost:8081). The browser demo keeps a mobile canvas (up to 480 px wide), while the native app adapts to the actual phone or tablet screen. For a compatible Expo Go app on
+Open [the web app](http://localhost:8081). The browser layout keeps a mobile canvas (up to 480 px wide), while the native app adapts to the actual phone or tablet screen. For a compatible Expo Go app on
 a phone, run `npm start` and scan the QR code. A physical device must be on the
 same network as the computer. Windows cannot run the iOS simulator; use a
 physical iPhone or build on macOS.
 
-Without `EXPO_PUBLIC_API_URL`, the app runs in **sample preview mode**. Crowd
-reports, business details, locations, and photos are illustrative, not live
-business information. Saves and new sample reports persist on this device.
-They are never sent to the backend. Pull to refresh does not fabricate newer
-reports; existing reports become stale naturally.
+If `EXPO_PUBLIC_API_URL` is missing, the app shows **Backend URL missing**.
+Set it to your Django API base URL and restart Expo.
 
 The interface uses four crowd levels: Quiet, Moderate, Busy, and Packed. The
 latest report determines the displayed level. Agreement is calculated from
@@ -131,12 +130,10 @@ and add that LAN IP to `ALLOWED_HOSTS` in the root `.env`. For an Android
 emulator, `10.0.2.2` reaches the host machine. Add the browser's exact origin to
 `CORS_ALLOWED_ORIGINS` when using a different host or port.
 
-Browse venues as a guest. Sign in from **You** using a seeded account to save
-venues and report crowds. The app does not silently substitute sample data if
-the API is unavailable. Native credentials are kept in Expo SecureStore;
-browser credentials last for the tab session. Sign-out revokes the API token.
-Account registration and password recovery are not implemented; accounts can
-be created through Django admin. Use HTTPS for a deployed API.
+Browse venues as a guest. Create an account or sign in from **You** to save
+venues and report crowds. Native credentials are kept in Expo SecureStore,
+and browser credentials last for the tab session. Sign-out revokes the API
+token. Use HTTPS for a deployed API.
 
 Available API endpoints:
 
@@ -276,7 +273,7 @@ With Django running and `frontend/.env` pointing to its `/api` base URL, open
 (printed in the Django console unless `EMAIL_HOST` is set), then a username,
 date of birth (`MM/DD/YYYY`, age 18 or older), and matching passwords (10+ characters, an ASCII
 uppercase letter, and a digit; Django also rejects common/similar passwords).
-After the account is created, sign in. Sample preview explains that the backend is needed.
+After the account is created, sign in.
 If a network failure leaves the outcome unknown, try signing in first.
 
 Run backend registration tests from `backend/` with
