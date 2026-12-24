@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
 from .models import User
+from .sign_in_limit import start_attempt
 
 
 class RegistrationSerializer(serializers.ModelSerializer):
@@ -118,6 +119,7 @@ class SignInSerializer(serializers.Serializer):
         else:
             account = User.objects.filter(username__iexact=login).first()
 
+        attempt = start_attempt(account, login)
         if account is None:
             # Hash anyway so an unknown account takes as long as a wrong password.
             User().set_password(attrs["password"])
@@ -133,5 +135,6 @@ class SignInSerializer(serializers.Serializer):
         )
         if user is None:
             raise serializers.ValidationError(self.INVALID)
+        attempt.delete()
         attrs["user"] = user
         return attrs

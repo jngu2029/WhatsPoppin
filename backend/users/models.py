@@ -65,6 +65,14 @@ class User(AbstractUser):
         return f"{self.username} ({self.email})"
 
 
+class FailedSignIn(models.Model):
+    """One wrong password, kept only while it counts toward the sign-in limit."""
+
+    # A keyed hash of the account or of what was typed, never the text itself.
+    key = models.CharField(max_length=64, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
 class SignupSession(models.Model):
     """
     One person's progress through the sign-up steps.

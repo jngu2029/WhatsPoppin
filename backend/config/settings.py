@@ -138,7 +138,19 @@ STATIC_URL = "static/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Shared by every server process and kept across restarts. Holds the request
+# limit counts. The table is created by the users migrations.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "django_cache",
+    }
+}
+
 REST_FRAMEWORK = {
+    # Reverse proxies in front of Django, used to find a visitor's IP address.
+    # 0 ignores X-Forwarded-For, which anyone can fake. Set it to match the host.
+    "NUM_PROXIES": int(os.environ.get("NUM_PROXIES") or "0"),
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.TokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
@@ -150,7 +162,9 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "DEFAULT_THROTTLE_RATES": {
         "reports": "30/hour",
-        "login": "20/hour",
+        # Per IP, so it has room for a shared network. Wrong passwords are also
+        # limited per account in users/sign_in_limit.py.
+        "login": "100/hour",
         # Sign-up limits are per IP address. Kept generous because everyone on
         # the same network (campus Wi-Fi) shares one IP. The real protection is
         # the per-email limits in users/verification.py.

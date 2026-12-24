@@ -1,9 +1,13 @@
-from datetime import date
+from datetime import date, timedelta
+from unittest.mock import patch
 
+from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 from rest_framework.test import APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 
-from .models import User
+from .models import FailedSignIn, User
 
 URL = "/api/auth/sign-in/"
 PASSWORD = "RiverCamping904"
@@ -85,3 +89,60 @@ class SignInTests(APITestCase):
         self.alex.is_active = False
         self.alex.save(update_fields=["is_active"])
         self.assertEqual(self.sign_in("alex@example.com").status_code, 400)
+
+
+class SignInLimitTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user(
+            username="alex", email="alex@example.com", password=PASSWORD,
+            date_of_birth=date(2000, 1, 1),
+        )
+
+    def sign_in(self, login="alex", password="WrongPassword1", **headers):
+        return self.client.post(URL, {"login": login, "password": password}, format="json", **headers)
+
+    def test_ten_wrong_passwords_pause_the_account_for_fifteen_minutes(self):
+        for number in range(10):
+            login = "alex" if number % 2 else "ALEX@example.com"
+            self.assertEqual(self.sign_in(login).status_code, 400)
+        refused = self.sign_in(password=PASSWORD)
+        self.assertEqual(refused.status_code, 429)
+        self.assertEqual(refused.data["detail"], "Too many wrong passwords. Try again in 15 minutes.")
+        self.assertIn("Retry-After", refused.headers)
+        self.assertEqual(FailedSignIn.objects.count(), 10)  # Refusals don't extend the pause.
+        for row in FailedSignIn.objects.all():
+            FailedSignIn.objects.filter(pk=row.pk).update(created_at=row.created_at - timedelta(minutes=15))
+        self.assertEqual(self.sign_in(password=PASSWORD).status_code, 200)
+
+    def test_correct_passwords_do_not_count(self):
+        for _ in range(9):
+            self.sign_in()
+        for _ in range(3):
+            self.assertEqual(self.sign_in(password=PASSWORD).status_code, 200)
+        self.assertEqual(self.sign_in().status_code, 400)
+        self.assertEqual(self.sign_in().status_code, 429)
+
+    def test_unknown_logins_pause_the_same_way_without_storing_the_text(self):
+        for _ in range(10):
+            self.assertEqual(self.sign_in("nobody").status_code, 400)
+        self.assertEqual(self.sign_in("NOBODY").status_code, 429)
+        self.assertFalse(FailedSignIn.objects.filter(key__icontains="nobody").exists())
+        self.assertEqual(self.sign_in(password=PASSWORD).status_code, 200)
+
+    def test_a_faked_forwarded_header_does_not_reset_the_ip_limit(self):
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"login": "2/hour"}):
+            statuses = [
+                self.sign_in(HTTP_X_FORWARDED_FOR=f"203.0.113.{n}").status_code for n in range(3)
+            ]
+        self.assertEqual(statuses, [400, 400, 429])
+
+    def test_behind_one_proxy_only_the_address_it_added_counts(self):
+        with override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 1}), \
+                patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"login": "2/hour"}):
+            statuses = [
+                self.sign_in(HTTP_X_FORWARDED_FOR=f"203.0.113.{n}, 198.51.100.7").status_code
+                for n in range(3)
+            ]
+            self.assertEqual(statuses, [400, 400, 429])
+            self.assertEqual(self.sign_in(HTTP_X_FORWARDED_FOR="198.51.100.8").status_code, 400)
