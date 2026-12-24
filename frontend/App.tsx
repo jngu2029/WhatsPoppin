@@ -4,17 +4,20 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import {
   ActivityIndicator,
+  Animated,
   AppState,
   Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
@@ -2117,37 +2120,144 @@ function Sheet({
   onClose,
   title,
   children,
+  swipeToClose = false,
+  locked = false,
 }: {
   visible: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
+  // Adds a grab bar and lets the top of the sheet be dragged down to close it.
+  swipeToClose?: boolean;
+  // While true, a swipe springs back instead of closing.
+  locked?: boolean;
 }): React.JSX.Element {
   const { bottom } = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
+  const translateY = useRef(new Animated.Value(0)).current;
+  const [height, setHeight] = useState(500);
+  // A swipe already moves the sheet off screen, so the modal must not fade too.
+  const [swiped, setSwiped] = useState(false);
+  // The responder below is created once, so it reads the current props from here.
+  const latest = useRef({ onClose, locked, reducedMotion, swipeToClose, height });
+  latest.current = { onClose, locked, reducedMotion, swipeToClose, height };
+  // A swiped-away sheet stays off screen until the next time it opens.
+  useLayoutEffect(() => {
+    if (!visible) return;
+    translateY.setValue(0);
+    setSwiped(false);
+  }, [visible, translateY]);
+  const swipe = useRef(
+    (() => {
+      const useNativeDriver = Platform.OS !== "web";
+      const springBack = () => {
+        if (latest.current.reducedMotion) translateY.setValue(0);
+        else
+          Animated.spring(translateY, {
+            toValue: 0,
+            bounciness: 0,
+            useNativeDriver,
+          }).start();
+      };
+      return PanResponder.create({
+        // Claim the touch as soon as it lands: iOS can miss a drag that is only
+        // claimed once it moves. The close button is deeper, so it keeps its taps.
+        onStartShouldSetPanResponder: () => latest.current.swipeToClose,
+        // A drag that starts on the close button can still pull the sheet down.
+        onMoveShouldSetPanResponder: (_, { dx, dy }) =>
+          dy > 5 && dy > Math.abs(dx),
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderMove: (_, { dy }) => translateY.setValue(Math.max(0, dy)),
+        onPanResponderRelease: (_, { dy, vy }) => {
+          const { onClose, locked, reducedMotion, height } = latest.current;
+          const farEnough = dy > height * 0.25;
+          const flicked = dy > 20 && vy > 0.5;
+          if (locked || !(farEnough || flicked)) return springBack();
+          // Set before closing, so the modal has it by the time it is hidden.
+          setSwiped(true);
+          if (reducedMotion) {
+            translateY.setValue(height);
+            return onClose();
+          }
+          Animated.timing(translateY, {
+            toValue: height,
+            duration: 200,
+            useNativeDriver,
+          }).start(({ finished }) => {
+            if (finished) latest.current.onClose();
+          });
+        },
+        onPanResponderTerminate: springBack,
+      });
+    })(),
+  ).current;
   return (
     <Modal
       visible={visible}
       transparent
-      animationType={reducedMotion ? "none" : "fade"}
+      animationType={reducedMotion || swiped ? "none" : "fade"}
       onRequestClose={onClose}
     >
       <KeyboardAvoidingView behavior="padding" style={s.modalRoot}>
-        <Pressable
-          accessibilityLabel="Close dialog"
-          accessibilityRole="button"
-          onPress={onClose}
-          style={s.scrim}
-        />
-        <View
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              opacity: translateY.interpolate({
+                inputRange: [0, Math.max(height, 1)],
+                outputRange: [1, 0],
+                extrapolate: "clamp",
+              }),
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityLabel="Close dialog"
+            accessibilityRole="button"
+            onPress={onClose}
+            style={s.scrim}
+          />
+        </Animated.View>
+        <Animated.View
+          onLayout={(event: LayoutChangeEvent) => {
+            setHeight(event.nativeEvent.layout.height);
+          }}
           accessibilityViewIsModal
           role="dialog"
           aria-label={title}
-          style={[s.sheet, { paddingBottom: Math.max(bottom, 24) }]}
+          style={[
+            s.sheet,
+            swipeToClose && { paddingTop: 0 },
+            {
+              paddingBottom: Math.max(bottom, 24),
+              transform: [{ translateY }],
+            },
+          ]}
         >
-          <View style={s.sheetHeader}>
-            <Copy style={s.sheetTitle}>{title}</Copy>
-            <IconButton icon={X} label="Close" onPress={onClose} />
+          <View
+            {...(swipeToClose ? swipe.panHandlers : null)}
+            collapsable={false}
+            // Stops the browser from scrolling or selecting text mid-drag.
+            style={
+              swipeToClose && Platform.OS === "web"
+                ? ({ touchAction: "none", userSelect: "none" } as object)
+                : null
+            }
+          >
+            {swipeToClose && (
+              <View style={s.sheetTopRow}>
+                <View style={s.sheetGrabber} />
+                <View style={s.sheetTopClose}>
+                  <IconButton icon={X} label="Close" onPress={onClose} />
+                </View>
+              </View>
+            )}
+            <View style={s.sheetHeader}>
+              <Copy style={s.sheetTitle}>{title}</Copy>
+              {!swipeToClose && (
+                <IconButton icon={X} label="Close" onPress={onClose} />
+              )}
+            </View>
           </View>
           <ScrollView
             keyboardShouldPersistTaps="handled"
@@ -2155,7 +2265,7 @@ function Sheet({
           >
             {children}
           </ScrollView>
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -2188,7 +2298,10 @@ function LocationHelp({
 }
 function ReportSheet(): React.JSX.Element {
   const store = useStore();
-  const venue = store.reportVenue;
+  // Remembered so the sheet keeps its contents while it closes.
+  const lastVenue = useRef(store.reportVenue);
+  if (store.reportVenue) lastVenue.current = store.reportVenue;
+  const venue = lastVenue.current;
   const [selected, setSelected] = useState<number | null>(null);
   const [wait, setWait] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -2196,20 +2309,24 @@ function ReportSheet(): React.JSX.Element {
   const [success, setSuccess] = useState(false);
   const [verified, setVerified] = useState<boolean | null>(null);
   const [access, recheckAccess] = useLocationAccess();
-  useEffect(() => {
+  const openVenueId = store.reportVenue?.id;
+  useLayoutEffect(() => {
+    if (openVenueId === undefined) return;
     setSelected(null);
     setWait(null);
     setError("");
     setSuccess(false);
     setVerified(null);
-  }, [venue?.id]);
+  }, [openVenueId]);
   const close = () => {
     if (!busy) store.setReportVenue(null);
   };
   return (
     <Sheet
-      visible={!!venue}
+      visible={!!store.reportVenue}
       onClose={close}
+      swipeToClose
+      locked={busy}
       title={success ? "You’re helping the next person" : "How’s the crowd?"}
     >
       {success ? (
@@ -3561,6 +3678,16 @@ const s = StyleSheet.create({
     paddingTop: 12,
     borderTopLeftRadius: 18,
     borderTopRightRadius: 18,
+  },
+  // The grab bar and close button share a row so they line up.
+  sheetTopRow: { height: 44, alignItems: "center", justifyContent: "center" },
+  sheetTopClose: { position: "absolute", top: 0, right: -10 },
+  sheetGrabber: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: c.subtle,
+    opacity: 0.5,
   },
   sheetHeader: {
     flexDirection: "row",
