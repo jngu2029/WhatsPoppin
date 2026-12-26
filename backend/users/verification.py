@@ -1,6 +1,6 @@
-"""Verification codes for sign-up and account recovery: issuing, rate limiting, and checking them.
+"""Verification codes for sign-up, account recovery, and email changes: issuing, rate limiting, and checking them.
 
-Limits for each email address, counted separately for sign-up and recovery:
+Limits for each email address, counted separately for each of those:
 * a code is valid for CODE_LIFETIME and allows MAX_ATTEMPTS wrong guesses;
 * a new code can be sent at most once per RESEND_COOLDOWN;
 * after MAX_RESENDS resends, the next one waits LOCKOUT.
@@ -43,6 +43,8 @@ def normalize_email(raw):
         raise ValidationError("Enter an email address without spaces.")
     value = raw.lower()
     validate_email(value)
+    if len(value) > 254:  # The most the database holds.
+        raise ValidationError("Enter a shorter email address.")
     return value
 
 

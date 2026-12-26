@@ -1,4 +1,4 @@
-"""The email steps shared by sign-up and account recovery: send a code, then confirm it.
+"""The email steps shared by sign-up, account recovery, and email changes: send a code, then confirm it.
 
 Each flow subclasses Start, Resend, and Verify with its own session table,
 code channel, wording, and request limits.
@@ -73,6 +73,9 @@ class Start(EmailStep):
         """The response for an email that can't be used here, or None."""
         raise NotImplementedError
 
+    def create_session(self):
+        return self.session_model.objects.create(token=secrets.token_urlsafe(32))
+
     def post(self, request):
         session = self.find_session()
         try:
@@ -84,7 +87,7 @@ class Start(EmailStep):
             return rejected
 
         if session is None:
-            session = self.session_model.objects.create(token=secrets.token_urlsafe(32))
+            session = self.create_session()
         if session.email != email:
             session.email, session.email_verified = email, False
             session.save()
@@ -110,6 +113,12 @@ class Resend(EmailStep):
 
 
 class Verify(EmailStep):
+    def code_accepted(self, session):
+        """What a correct code does. Returns the response."""
+        session.email_verified = True
+        session.save(update_fields=["email_verified"])
+        return Response({"verified": True, "email": session.email})
+
     def post(self, request):
         session = self.find_session()
         if session is None:
@@ -120,6 +129,4 @@ class Verify(EmailStep):
             verification.check_code(self.channel, session.email, request.data.get("code"))
         except verification.CodeRejected as error:
             return Response({"code": [str(error)]}, status=400)
-        session.email_verified = True
-        session.save(update_fields=["email_verified"])
-        return Response({"verified": True, "email": session.email})
+        return self.code_accepted(session)

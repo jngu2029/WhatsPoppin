@@ -132,17 +132,27 @@ class RecoverySession(EmailSession):
         return f"Recovery for {self.email or 'no email yet'}"
 
 
+class EmailChangeSession(EmailSession):
+    """A signed-in person's pending email change. `email` is the new address."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="email_changes")
+
+    def __str__(self):
+        return f"Email change to {self.email or 'no email yet'}"
+
+
 class VerificationCode(models.Model):
     """
     The current code for one email address, plus its send limits.
 
-    There is one row per email and channel (sign-up or recovery), so the resend
+    There is one row per email and channel (what the code is for), so the resend
     limits apply to the email itself, not to a session that could be restarted.
     """
 
     EMAIL = "email"
     RECOVERY = "reset"
-    CHANNELS = [(EMAIL, "Sign-up"), (RECOVERY, "Account recovery")]
+    CHANGE = "new"
+    CHANNELS = [(EMAIL, "Sign-up"), (RECOVERY, "Account recovery"), (CHANGE, "Email change")]
 
     channel = models.CharField(max_length=5, choices=CHANNELS)
     destination = models.CharField(max_length=254)

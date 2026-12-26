@@ -118,7 +118,7 @@ import {
   signInIdentifierError,
 } from "./src/data";
 import { API_URL, Account, ApiError, loadVenues, request } from "./src/api";
-import { getEmptySnapshot, loadAccountData, subscribeToNothing, type ProfileCache } from "./src/profileCache";
+import { createProfileCache, getEmptySnapshot, loadAccountData, subscribeToNothing, type ProfileCache } from "./src/profileCache";
 import MapPanel from "./src/MapPanel";
 import { readSession, saveSession, clearSession } from "./src/session";
 import { useReducedMotion } from "./src/useReducedMotion";
@@ -157,6 +157,10 @@ type Store = {
   setRadius: (r: number) => void;
   signIn: (u: string, p: string) => Promise<void>;
   signOut: () => Promise<void>;
+  // Keep this device signed in after the server changed the username or token.
+  updateAccount: (changes: Partial<Account>) => Promise<void>;
+  // Clear the session after the server deleted the account.
+  accountDeleted: () => Promise<void>;
   toast: (text: string) => void;
   setPicker: (p: boolean) => void;
   setLocationSheet: (p: boolean) => void;
@@ -2239,42 +2243,81 @@ function AccountPage({
     </KeyboardAvoidingView>
   );
 }
-// The server can't change or delete accounts yet, so the forms end here.
-function useNotReady() {
+// Confirms a finished change, then returns to Account Settings.
+function useFinishChange() {
   const { toast } = useStore();
-  return () => toast("This isn’t available yet. Nothing was changed.");
+  const navigation = useNavigation<any>();
+  return (message: string) => {
+    toast(message);
+    // They may have already left this page while the change was saving.
+    if (!navigation.isFocused()) return;
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.replace("AccountSettings");
+  };
 }
 function ChangeUsernameScreen(): React.JSX.Element {
-  const { account } = useStore();
+  const { account, updateAccount } = useStore();
+  const finish = useFinishChange();
   return (
     <AccountPage title="Change Username">
-      <ChangeUsernameForm username={account?.username ?? ""} notReady={useNotReady()} />
+      <ChangeUsernameForm
+        token={account?.token ?? ""}
+        username={account?.username ?? ""}
+        onChanged={async (username) => {
+          await updateAccount({ username });
+          finish("Username changed");
+        }}
+      />
     </AccountPage>
   );
 }
 function ChangeEmailScreen(): React.JSX.Element {
+  const { account, profileCache } = useStore();
+  const finish = useFinishChange();
   return (
     <AccountPage title="Change Email">
-      <ChangeEmailForm notReady={useNotReady()} />
+      <ChangeEmailForm
+        token={account?.token ?? ""}
+        onChanged={() => {
+          void profileCache?.details.refresh(true);
+          finish("Email changed");
+        }}
+      />
     </AccountPage>
   );
 }
 function ChangePasswordScreen(): React.JSX.Element {
+  const { account, updateAccount } = useStore();
+  const finish = useFinishChange();
   return (
     <AccountPage title="Change Password">
-      <ChangePasswordForm notReady={useNotReady()} />
+      <ChangePasswordForm
+        token={account?.token ?? ""}
+        onChanged={async (token) => {
+          await updateAccount({ token });
+          finish("Password changed");
+        }}
+      />
     </AccountPage>
   );
 }
 function DeleteAccountScreen(): React.JSX.Element {
-  const { isStaff } = useStore();
+  const { account, isStaff, accountDeleted } = useStore();
   const [confirming, setConfirming] = useState(false);
+  const proceed = useRef(() => {});
   const reducedMotion = useReducedMotion();
-  const notReady = useNotReady();
   const close = () => setConfirming(false);
   return (
     <AccountPage title="Delete Account">
-      <DeleteAccountForm staff={isStaff} onDelete={() => setConfirming(true)} />
+      <DeleteAccountForm
+        token={account?.token ?? ""}
+        staff={isStaff}
+        confirm={(remove) => {
+          proceed.current = remove;
+          setConfirming(true);
+        }}
+        onDeleted={accountDeleted}
+      />
       <Modal
         visible={confirming}
         transparent
@@ -2301,7 +2344,7 @@ function DeleteAccountScreen(): React.JSX.Element {
                 style={{ flex: 1 }}
                 onPress={() => {
                   close();
-                  notReady();
+                  proceed.current();
                 }}
               >
                 Delete
@@ -2976,6 +3019,9 @@ function AppContent(): React.JSX.Element {
   const [saved, setSaved] = useState<number[]>([]);
   const [ready, setReady] = useState(false);
   const [session, setSession] = useState<{ account: Account; profile: ProfileCache } | null>(null);
+  // The latest session, for work that finishes after a request.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const account = session?.account ?? null;
   const profileCache = session?.profile ?? null;
   const { data: currentRole, failed: roleRefreshFailed } = useSyncExternalStore(
@@ -3180,6 +3226,34 @@ function AppContent(): React.JSX.Element {
       toast((e as Error).message);
     }
   };
+  const updateAccount = async (changes: Partial<Account>) => {
+    const current = sessionRef.current;
+    if (!current) return;
+    const next = { ...current.account, ...changes };
+    // The old token no longer works, so a new one needs its own cache.
+    const profile = changes.token ? createProfileCache(changes.token) : current.profile;
+    setSession({ account: next, profile });
+    void profile.details.refresh(true);
+    try {
+      await saveSession(next);
+    } catch {
+      // The change is already made. At worst, they sign in again next time.
+    }
+  };
+  const accountDeleted = async () => {
+    try {
+      await clearSession();
+    } catch {
+      // The account is gone either way, and its saved token no longer works.
+    }
+    navigation.navigate("Main", { screen: "Profile" }, { pop: true });
+    setSession(null);
+    setSaved([]);
+    setReports((previous) => previous.filter((r) => !r.mine));
+    toast("Account deleted");
+    // Crowd levels no longer include their reports.
+    void refresh();
+  };
   const store: Store = {
     headerTitle,
     setHeaderTitle,
@@ -3205,6 +3279,8 @@ function AppContent(): React.JSX.Element {
     submitReport,
     signIn,
     signOut,
+    updateAccount,
+    accountDeleted,
     setReportVenue,
     setOrigin,
     setRadius,

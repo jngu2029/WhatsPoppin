@@ -142,6 +142,15 @@ Available API endpoints:
 | GET | `/api/venues/` | Public venues and latest reports |
 | POST | `/api/auth/sign-in/` | Username/password → token |
 | POST | `/api/auth/sign-out/` | Revoke token |
+| POST | `/api/auth/signup/email/` | Email a sign-up code (also `resend/`, `verify/`) |
+| POST | `/api/auth/register/` | Create the account after the code is confirmed |
+| POST | `/api/auth/recovery/email/` | Email a recovery code (also `resend/`, `verify/`) |
+| POST | `/api/auth/recovery/password/` | Save the new password after the code is confirmed |
+| GET | `/api/auth/account/` | Your username and censored email |
+| POST | `/api/auth/account/username/` | Change username |
+| POST | `/api/auth/account/password/` | Change password → new token |
+| POST | `/api/auth/account/email/` | Email a code to a new address (also `resend/`, `verify/`) |
+| POST | `/api/auth/account/delete/` | Delete your account |
 | POST | `/api/reports/` | Authenticated crowd report |
 | GET | `/api/reports/mine/` | Your report history |
 | GET | `/api/favorites/` | Your saved venue IDs |
@@ -281,3 +290,19 @@ Run backend registration tests from `backend/` with
 requires PostgreSQL and uses Django's separate test database (the role needs
 CREATEDB). Run frontend checks from `frontend/` with `npm test` and
 `npm run typecheck`.
+
+### Account changes
+
+Signed-in users can change their username, email, or password, or delete their
+account, from the menu under **Account Settings**. Every change asks for the
+password.
+
+- **Email:** also asks for the full current email, then sends a 6-digit code to
+  the new address. The email changes only after the code is confirmed.
+- **Password:** keeps this device signed in and signs out the others. An earlier
+  password can't be used again.
+- **Delete:** permanently removes the account with its crowd reports and saved
+  spots. Staff and admin accounts can't be deleted in the app.
+
+Run `python manage.py migrate` first; this needs migration
+`users.0010_account_changes`.

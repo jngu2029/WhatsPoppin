@@ -13,7 +13,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.response import Response
 
 from . import email_steps, messaging
-from .models import RecoverySession, User, VerificationCode
+from .models import EmailChangeSession, RecoverySession, User, VerificationCode
 from .serializers import NewPasswordSerializer
 from .sign_in_limit import clear_failures
 
@@ -76,5 +76,7 @@ class RecoveryPassword(RecoveryStep):
             Token.objects.filter(user=user).delete()
             clear_failures(user)
             RecoverySession.objects.filter(email=session.email).delete()
+            # An intruder may have started changing the email.
+            EmailChangeSession.objects.filter(user=user).delete()
         messaging.send_password_changed_email(user.email)
         return Response({"email": user.email})

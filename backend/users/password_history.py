@@ -8,7 +8,7 @@ from .models import OldPassword
 
 class NotUsedBeforeValidator:
     """
-    Listed in AUTH_PASSWORD_VALIDATORS, so it covers account recovery and Django admin.
+    Listed in AUTH_PASSWORD_VALIDATORS, so it covers account recovery, password changes, and Django admin.
 
     User.save() records each old hash. Only exact matches can be found, because
     a hash can't be turned back into the password.

@@ -7,6 +7,52 @@ from .models import User
 from .sign_in_limit import start_attempt
 
 
+def clean_username(value, user=None):
+    """Apply the username rules. Pass the user when they are changing their own."""
+    if re.search(r"\s", value):
+        raise serializers.ValidationError("Usernames cannot contain spaces.")
+    value = User.normalize_username(value)
+    if not re.fullmatch(r"[\w]+", value):
+        raise serializers.ValidationError("Use only letters, numbers, and underscores.")
+    taken = User.objects.filter(username__iexact=value)
+    if user is not None:
+        if value == user.username:
+            raise serializers.ValidationError("That’s already your username.")
+        taken = taken.exclude(pk=user.pk)  # They can change only the capitals.
+    if taken.exists():
+        raise serializers.ValidationError("This username is unavailable.")
+    return value
+
+
+class TextField(serializers.CharField):
+    """Text exactly as typed. CharField would trim it and turn numbers into text."""
+
+    def __init__(self, **kwargs):
+        super().__init__(trim_whitespace=False, **kwargs)
+
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class CurrentPasswordSerializer(serializers.Serializer):
+    current_password = TextField(max_length=128)
+
+
+class CurrentEmailSerializer(CurrentPasswordSerializer):
+    current_email = TextField(max_length=254)
+
+
+class UsernameSerializer(serializers.Serializer):
+    """A new username for context["user"]."""
+
+    username = TextField(max_length=150)
+
+    def validate_username(self, value):
+        return clean_username(value, self.context["user"])
+
+
 class PasswordFields(serializers.Serializer):
     """A new password typed twice, with the same rules everywhere one is chosen."""
 
@@ -33,7 +79,7 @@ class PasswordFields(serializers.Serializer):
 
 
 class NewPasswordSerializer(PasswordFields):
-    """The last account recovery step, for context["user"]."""
+    """Choosing a new password for context["user"]."""
 
     def validate(self, attrs):
         user = self.context["user"]
@@ -75,14 +121,7 @@ class RegistrationSerializer(PasswordFields, serializers.ModelSerializer):
     validate_last_name = validate_first_name
 
     def validate_username(self, value):
-        if re.search(r"\s", value):
-            raise serializers.ValidationError("Usernames cannot contain spaces.")
-        value = User.normalize_username(value)
-        if not re.fullmatch(r"[\w]+", value):
-            raise serializers.ValidationError("Use only letters, numbers, and underscores.")
-        if User.objects.filter(username__iexact=value).exists():
-            raise serializers.ValidationError("This username is unavailable.")
-        return value
+        return clean_username(value)
 
     def validate_date_of_birth(self, value):
         today = timezone.localdate()

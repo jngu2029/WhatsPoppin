@@ -178,6 +178,10 @@ REST_FRAMEWORK = {
         "recovery": "100/hour",
         "recovery_verify": "200/hour",
         "recovery_password": "50/hour",
+        # Changes to a signed-in account, counted per account.
+        "account_change": "30/hour",
+        "account_email": "30/hour",
+        "account_email_verify": "60/hour",
     },
 }
 

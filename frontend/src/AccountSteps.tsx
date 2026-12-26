@@ -44,6 +44,72 @@ export function passwordErrors(value: Passwords): Errors {
   return errors;
 }
 
+export const readResend = (data: any): Resend | null =>
+  data?.resend_available_at
+    ? { availableAt: Date.parse(data.resend_available_at), left: data.resends_left ?? 0 }
+    : null;
+
+// Runs one request at a time and turns server errors into messages on the page.
+export function useRequest({ onRestart, onResendLimit }: {
+  // The server no longer has this progress, so go back to the first page.
+  onRestart?: () => void;
+  onResendLimit?: (resend: Resend) => void;
+} = {}) {
+  const [errors, setErrors] = useState<Errors>({});
+  const [errorCode, setErrorCode] = useState<string>();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const flight = useRef(submissionGuard());
+
+  const clear = () => {
+    setErrors({});
+    setMessage("");
+    setErrorCode(undefined);
+  };
+  const run = async (action: () => Promise<void>) => {
+    if (!flight.current.enter()) return;
+    setBusy(true);
+    setMessage("");
+    setErrorCode(undefined);
+    try {
+      await action();
+    } catch (e) {
+      if (e instanceof ApiError && e.fields?.restart) {
+        onRestart?.();
+        setErrors({});
+        setMessage(e.fields.non_field_errors?.[0] ?? "Please start again.");
+      } else if (e instanceof ApiError && e.status === 401) {
+        setMessage("You’ve been signed out. Sign in again from the You tab.");
+      } else if (e instanceof ApiError && e.status === 429) {
+        const limit = readResend(e.fields);
+        if (limit) onResendLimit?.(limit);
+        setMessage(detailOf(e) ?? "Too many attempts. Please wait before trying again.");
+      } else if (e instanceof ApiError && e.status === 400) {
+        setErrors(e.fields);
+        setErrorCode(e.code);
+        if (e.fields.non_field_errors) setMessage(e.fields.non_field_errors[0]);
+      } else if (e instanceof ApiError && detailOf(e)) {
+        setMessage(detailOf(e)!);
+      } else {
+        setMessage("Something went wrong. Check your connection and try again.");
+      }
+    } finally {
+      flight.current.release();
+      setBusy(false);
+    }
+  };
+  return { errors, setErrors, errorCode, message, setMessage, busy, run, clear };
+}
+
+export function Notice({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <View style={styles.notice}>
+      <Text accessibilityRole="alert" style={[styles.body, { flex: 1 }]}>{message}</Text>
+    </View>
+  );
+}
+
 // The boxes and main button used on every account form.
 export function useFields(errors: Errors, busy: boolean) {
   const [showCurrent, setShowCurrent] = useState(false);
@@ -234,58 +300,21 @@ export function useAccountSteps({
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [resend, setResend] = useState<Resend | null>(null);
-  const [errors, setErrors] = useState<Errors>({});
-  const [errorCode, setErrorCode] = useState<string>();
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const flight = useRef(submissionGuard());
+  const { errors, setErrors, errorCode, message, setMessage, busy, run, clear } = useRequest({
+    onRestart: () => {
+      setToken(null);
+      setStep("email");
+    },
+    onResendLimit: setResend,
+  });
   const insets = useSafeAreaInsets();
   const { field, primary, passwordFields } = useFields(errors, busy);
 
   const go = (next: Step) => {
     setStep(next);
     setCode("");
-    setErrors({});
-    setMessage("");
-    setErrorCode(undefined);
+    clear();
   };
-  const readResend = (data: any): Resend | null =>
-    data?.resend_available_at
-      ? { availableAt: Date.parse(data.resend_available_at), left: data.resends_left ?? 0 }
-      : null;
-
-  // Runs one request at a time and turns server errors into messages on the page.
-  const run = async (action: () => Promise<void>) => {
-    if (!flight.current.enter()) return;
-    setBusy(true);
-    setMessage("");
-    setErrorCode(undefined);
-    try {
-      await action();
-    } catch (e) {
-      if (e instanceof ApiError && e.fields?.restart) {
-        setToken(null);
-        setStep("email");
-        setErrors({});
-        setMessage(e.fields.non_field_errors?.[0] ?? "Please start again.");
-      } else if (e instanceof ApiError && e.status === 429) {
-        setResend(readResend(e.fields) ?? resend);
-        setMessage(detailOf(e) ?? "Too many attempts. Please wait before trying again.");
-      } else if (e instanceof ApiError && e.status === 400) {
-        setErrors(e.fields);
-        setErrorCode(e.code);
-        if (e.fields.non_field_errors) setMessage(e.fields.non_field_errors[0]);
-      } else if (e instanceof ApiError && detailOf(e)) {
-        setMessage(detailOf(e)!);
-      } else {
-        setMessage("Something went wrong. Check your connection and try again.");
-      }
-    } finally {
-      flight.current.release();
-      setBusy(false);
-    }
-  };
-
   const start = () => {
     const value = email;
     const invalid = emailError(value);
@@ -388,11 +417,7 @@ export function useAccountSteps({
             <Text accessibilityRole="header" style={styles.title}>{title}</Text>
             {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
           </View>
-          {message ? (
-            <View style={styles.notice}>
-              <Text accessibilityRole="alert" style={[styles.body, { flex: 1 }]}>{message}</Text>
-            </View>
-          ) : null}
+          <Notice message={message} />
 
           <View style={styles.form}>
             {step === "email" && emailPage()}
