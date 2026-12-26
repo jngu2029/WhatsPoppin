@@ -34,6 +34,23 @@ class SignInTests(APITestCase):
         self.assertEqual(response.data["username"], "alex")
         self.assertTrue(response.data["token"])
 
+    def test_account_details_require_authentication_and_censor_the_email(self):
+        url = "/api/auth/account/"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        token = self.sign_in("alex").data["token"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+        for email, expected in [
+            ("alex@example.com", "ale•••••@example.com"),
+            ("alexandra.smith@mail.example.com", "ale•••••@mail.example.com"),
+            ("sam@other.com", "s•••••@other.com"),
+            ("a@other.com", "a•••••@other.com"),
+        ]:
+            with self.subTest(email=email):
+                User.objects.filter(pk=self.alex.pk).update(email=email)
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, {"username": "alex", "email": expected})
+
     def test_account_role_requires_authentication_and_prioritizes_superuser(self):
         url = "/api/auth/role/"
         self.assertEqual(self.client.get(url).status_code, 401)

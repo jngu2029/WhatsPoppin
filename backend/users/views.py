@@ -26,6 +26,26 @@ class AccountRole(APIView):
         return Response({"role": request.user.role_label})
 
 
+def censored_email(email):
+    """Show the first 3 letters before the @, or only the first when there are 3 or fewer."""
+    name, _, domain = email.rpartition("@")
+    shown = name[:3] if len(name) > 3 else name[:1]
+    # Always the same number of dots, so the length isn't given away.
+    return f"{shown}•••••@{domain}"
+
+
+class AccountDetails(APIView):
+    """What the Account Settings page shows. The full email is never sent."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({
+            "username": request.user.username,
+            "email": censored_email(request.user.email),
+        })
+
+
 class SignOut(APIView):
     permission_classes = [IsAuthenticated]
 

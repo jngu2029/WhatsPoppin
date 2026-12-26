@@ -77,10 +77,13 @@ import {
   Info,
   List,
   LocateFixed,
+  LogOut,
   Map as MapIcon,
   MapPin,
+  Menu,
   Search,
   Settings2,
+  ShieldCheck,
   UserRound,
   Users,
   X,
@@ -156,6 +159,7 @@ type Store = {
   toast: (text: string) => void;
   setPicker: (p: boolean) => void;
   setLocationSheet: (p: boolean) => void;
+  setMenuOpen: (open: boolean) => void;
   // The page title shown in the top bar once the page's own title scrolls away.
   headerTitle: string | null;
   setHeaderTitle: React.Dispatch<React.SetStateAction<string | null>>;
@@ -213,6 +217,8 @@ type Routes = {
   Search: { savedOnly?: boolean } | undefined;
   ManageVenues: undefined;
   VenueEditor: { id?: number } | undefined;
+  Privacy: undefined;
+  AccountSettings: undefined;
 };
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
@@ -266,6 +272,7 @@ function Button({
   children,
   onPress,
   outline = false,
+  danger = false,
   disabled = false,
   busy = false,
   icon: Icon,
@@ -274,11 +281,14 @@ function Button({
   children: string;
   onPress: () => void;
   outline?: boolean;
+  // Red instead of plum. Only for outline buttons.
+  danger?: boolean;
   disabled?: boolean;
   busy?: boolean;
   icon?: any;
   style?: any;
 }): React.JSX.Element {
+  const outlineColor = danger ? c.packed : c.accent;
   return (
     <Pressable
       accessibilityRole="button"
@@ -287,22 +297,23 @@ function Button({
       style={({ pressed }) => [
         s.button,
         outline && s.buttonOutline,
+        outline && { borderColor: outlineColor },
         (disabled || busy) && s.disabled,
         pressed && { opacity: 0.8 },
         style,
       ]}
     >
       {busy ? (
-        <ActivityIndicator color={outline ? c.accent : c.white} />
+        <ActivityIndicator color={outline ? outlineColor : c.white} />
       ) : Icon ? (
         <Icon
           size={19}
-          color={outline ? c.accent : c.white}
+          color={outline ? outlineColor : c.white}
           strokeWidth={1.8}
         />
       ) : null}
       <Copy
-        style={[s.buttonText, outline && { color: c.accent }]}
+        style={[s.buttonText, outline && { color: outlineColor }]}
         numberOfLines={1}
       >
         {children}
@@ -553,7 +564,7 @@ function Brand({
   route: CurrentRoute;
   onBack: () => void;
 }): React.JSX.Element {
-  const { headerTitle, venues, topBar } = useStore();
+  const { headerTitle, venues, topBar, setMenuOpen } = useStore();
   const { top } = useSafeAreaInsets();
   const { height } = useAppDimensions();
   // Search and venue pages put their back arrow and title in this bar.
@@ -570,12 +581,15 @@ function Brand({
               ? "Edit Venue"
               : "New Venue"
             : tabBar?.title ?? null;
+  // These pages have a back arrow, but their title only moves up here on scroll.
+  const showBack =
+    !!pageTitle || route?.name === "Privacy" || route?.name === "AccountSettings";
   return (
     <View style={[s.brandOuter, { paddingTop: top }]}>
       {/* Equal-width sides keep the text centered, lined up with page titles. */}
       <View style={[s.brandBar, height < 500 && { height: 44 }]}>
         <View style={s.brandSide}>
-          {pageTitle ? (
+          {showBack ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Go back"
@@ -599,7 +613,22 @@ function Brand({
         <Copy accessibilityRole="header" style={s.wordmark} numberOfLines={1}>
           {pageTitle ?? headerTitle ?? "WhatsPoppin"}
         </Copy>
-        <View style={s.brandSide} />
+        <View style={s.brandSide}>
+          {!showBack && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open menu"
+              onPress={() => setMenuOpen(true)}
+              style={({ pressed }) => [
+                s.iconButton,
+                s.brandMenu,
+                pressed && { backgroundColor: "rgba(255,255,255,0.16)" },
+              ]}
+            >
+              <Menu size={26} color={c.onPrimary} strokeWidth={2} />
+            </Pressable>
+          )}
+        </View>
       </View>
     </View>
   );
@@ -2130,20 +2159,241 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
         </View>
       )}
       </View>
-      {store.account && (
-        <Button
-          outline
-          style={{ marginTop: 16 }}
-          onPress={() => void store.signOut()}
-        >
-          Sign out
-        </Button>
-      )}
+      <Copy style={[s.small, { textAlign: "center", marginTop: 24 }]}>
+        If there are any issues or concerns, you can contact
+        {" "}whatspoppin902@gmail.com
+      </Copy>
       {store.account && <Copy style={[s.tiny, { textAlign: "center", marginTop: 16 }]}>
         WhatsPoppin · College Park
       </Copy>}
     </ScrollView>
     </KeyboardAvoidingView>
+  );
+}
+function PrivacyScreen(): React.JSX.Element {
+  const title = "Privacy & Terms";
+  const { scrollProps, onTitleLayout } = useScrollTitle(title);
+  return (
+    <ScrollView
+      {...scrollProps}
+      style={s.screen}
+      contentContainerStyle={[s.page, { maxWidth: 760 }]}
+    >
+      <View onLayout={onTitleLayout} style={s.settingsTitle}>
+        <Copy accessibilityRole="header" style={s.title}>{title}</Copy>
+      </View>
+      <Copy>You consent to your app inputs to be collected.</Copy>
+    </ScrollView>
+  );
+}
+function AccountSettingsScreen(): React.JSX.Element {
+  const { account, profileCache, toast } = useStore();
+  const title = "Account Settings";
+  const { scrollProps, onTitleLayout } = useScrollTitle(title);
+  const details = profileCache?.details;
+  const { data, failed } = useSyncExternalStore(
+    details?.subscribe ?? subscribeToNothing,
+    details?.getSnapshot ?? getEmptySnapshot,
+    getEmptySnapshot,
+  );
+  useFocusEffect(
+    useCallback(() => {
+      void details?.refresh();
+    }, [details]),
+  );
+  // The pencils and buttons below don't do anything yet.
+  const comingSoon = () => toast("Coming soon");
+  const row = (label: string, value: string) => (
+    <View style={s.accountRow}>
+      <View style={{ flex: 1 }}>
+        <Copy style={s.meta}>{label}</Copy>
+        <Copy style={s.factValue}>{value}</Copy>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Change ${label.toLowerCase()}`}
+        onPress={comingSoon}
+        style={({ pressed }) => [s.iconButton, s.accountEdit, pressed && s.pressed]}
+      >
+        <Pencil size={18} color={c.accent} />
+      </Pressable>
+    </View>
+  );
+  return (
+    <ScrollView
+      {...scrollProps}
+      style={s.screen}
+      contentContainerStyle={[s.page, { maxWidth: 760 }]}
+    >
+      <View onLayout={onTitleLayout} style={s.settingsTitle}>
+        <Copy accessibilityRole="header" style={s.title}>{title}</Copy>
+      </View>
+      {account ? (
+        <>
+          {row("Username", account.username)}
+          {row(
+            "Email",
+            data?.email ?? (failed ? "Couldn’t load your email" : "Loading…"),
+          )}
+          <View style={{ gap: 12, marginTop: 28 }}>
+            <Button outline onPress={comingSoon}>Change password</Button>
+            <Button outline danger onPress={comingSoon}>
+              Deactivate or delete account
+            </Button>
+          </View>
+        </>
+      ) : (
+        <Empty
+          icon={UserRound}
+          title="You’re signed out"
+          detail="Sign in from the You tab to see your account settings."
+        />
+      )}
+    </ScrollView>
+  );
+}
+// Slides in from the right over a dimmed app. Signing out asks first, in the
+// same modal, because iOS can't open a second one while the first is closing.
+function SettingsMenu({
+  visible,
+  onClose,
+  onOpen,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  onOpen: (page: "Privacy" | "AccountSettings") => void;
+}): React.JSX.Element {
+  const { account, signOut } = useStore();
+  const { top, bottom } = useSafeAreaInsets();
+  const { width } = useAppDimensions();
+  const reducedMotion = useReducedMotion();
+  const panelWidth = Math.round(width * 0.45);
+  // 0 is closed and 1 is open. The modal stays up until the closing slide ends.
+  const progress = useRef(new Animated.Value(0)).current;
+  const [mounted, setMounted] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const slide = (toValue: number, done?: () => void) =>
+    Animated.timing(progress, {
+      toValue,
+      duration: reducedMotion ? 0 : 220,
+      useNativeDriver: Platform.OS !== "web",
+    }).start(({ finished }) => {
+      if (finished) done?.();
+    });
+  useEffect(() => {
+    if (visible) {
+      setConfirming(false);
+      setMounted(true);
+    } else slide(0, () => setMounted(false));
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  const close = () => {
+    if (!busy) onClose();
+  };
+  const item = (Icon: any, label: string, onPress: () => void, danger = false) => (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        s.menuItem,
+        danger && s.menuItemDanger,
+        pressed && s.pressed,
+      ]}
+    >
+      <Icon size={20} color={danger ? c.packed : c.accent} strokeWidth={1.7} />
+      <Copy
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        style={[s.menuItemText, danger && { color: c.packed }]}
+      >
+        {label}
+      </Copy>
+    </Pressable>
+  );
+  return (
+    <Modal
+      visible={mounted}
+      transparent
+      animationType="none"
+      onShow={() => slide(1)}
+      onRequestClose={close}
+    >
+      <Animated.View style={[StyleSheet.absoluteFill, { opacity: progress }]}>
+        <Pressable
+          accessibilityLabel="Close menu"
+          accessibilityRole="button"
+          onPress={close}
+          style={s.scrim}
+        />
+      </Animated.View>
+      <View pointerEvents="box-none" style={s.menuRoot}>
+        {confirming ? (
+          <Animated.View
+            accessibilityViewIsModal
+            role="dialog"
+            aria-label="Sign out?"
+            style={[s.confirmBox, { opacity: progress }]}
+          >
+            <Copy accessibilityRole="header" style={[s.sectionTitle, { textAlign: "center" }]}>
+              Sign out?
+            </Copy>
+            <Copy style={[s.meta, { textAlign: "center" }]}>
+              You’ll be signed out on all your devices.
+            </Copy>
+            <View style={s.confirmActions}>
+              <Button outline disabled={busy} style={{ flex: 1 }} onPress={close}>
+                Cancel
+              </Button>
+              <Button
+                outline
+                danger
+                busy={busy}
+                style={{ flex: 1 }}
+                onPress={async () => {
+                  setBusy(true);
+                  await signOut();
+                  setBusy(false);
+                  onClose();
+                }}
+              >
+                Sign out
+              </Button>
+            </View>
+          </Animated.View>
+        ) : (
+          <Animated.View
+            accessibilityViewIsModal
+            role="dialog"
+            aria-label="Menu"
+            style={[
+              s.menuPanel,
+              {
+                width: panelWidth,
+                paddingTop: top + 16,
+                paddingBottom: Math.max(bottom, 16),
+                transform: [
+                  {
+                    translateX: progress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [panelWidth, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 12 }}
+            >
+              {item(ShieldCheck, "Privacy & Terms", () => onOpen("Privacy"))}
+              {account && item(Settings2, "Account Settings", () => onOpen("AccountSettings"))}
+              {account && item(LogOut, "Sign Out", () => setConfirming(true), true)}
+            </ScrollView>
+          </Animated.View>
+        )}
+      </View>
+    </Modal>
   );
 }
 function Sheet({
@@ -2656,6 +2906,7 @@ function AppContent(): React.JSX.Element {
     navigation.navigate("Main", { screen: "Profile", params: { auth } });
   };
   const [locationSheet, setLocationSheet] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [headerTitle, setHeaderTitle] = useState<string | null>(null);
   const [topBar, setTopBar] = useState<TopBar | null>(null);
@@ -2866,6 +3117,7 @@ function AppContent(): React.JSX.Element {
     toast,
     setPicker,
     setLocationSheet,
+    setMenuOpen,
     openReport: (v) => {
       if (!account) setAuthPrompt("report");
       else if (v) setReportVenue(v);
@@ -2885,9 +3137,9 @@ function AppContent(): React.JSX.Element {
       />
       <View
         style={{ flex: 1 }}
-        aria-hidden={!!reportVenue || picker || locationSheet || !!authPrompt}
+        aria-hidden={!!reportVenue || picker || locationSheet || menuOpen || !!authPrompt}
         importantForAccessibility={
-          reportVenue || picker || locationSheet || authPrompt
+          reportVenue || picker || locationSheet || menuOpen || authPrompt
             ? "no-hide-descendants"
             : "auto"
         }
@@ -2906,6 +3158,8 @@ function AppContent(): React.JSX.Element {
                 Venue: { path: "venue/:id", parse: { id: Number } },
                 Search: "search",
                 ManageVenues: "manage-venues",
+                Privacy: "privacy",
+                AccountSettings: "account-settings",
                 VenueEditor: {
                   path: "edit-venue/:id?",
                   parse: { id: Number },
@@ -2927,9 +3181,19 @@ function AppContent(): React.JSX.Element {
             <Stack.Screen name="Search" component={SearchScreen} />
             <Stack.Screen name="ManageVenues" component={ManageVenuesScreen} />
             <Stack.Screen name="VenueEditor" component={VenueEditorScreen} />
+            <Stack.Screen name="Privacy" component={PrivacyScreen} />
+            <Stack.Screen name="AccountSettings" component={AccountSettingsScreen} />
           </Stack.Navigator>
         </NavigationContainer>
       </View>
+      <SettingsMenu
+        visible={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onOpen={(page) => {
+          setMenuOpen(false);
+          navigation.navigate(page);
+        }}
+      />
       <ReportSheet />
       <Sheet visible={!!authPrompt} onClose={() => setAuthPrompt(null)} title={authPrompt === "save" ? "Save this spot" : "Share a crowd report"}>
         <View style={{ padding: 24, gap: 12 }}>
@@ -3079,6 +3343,7 @@ const s = StyleSheet.create({
   },
   brandSide: { flex: 1, flexBasis: 0, minWidth: 0 },
   brandBack: { marginLeft: -10 },
+  brandMenu: { alignSelf: "flex-end", marginRight: -10 },
   brandLogo: { width: 38, height: 38, borderRadius: 9 },
   wordmark: {
     fontFamily: f.extra,
@@ -3676,6 +3941,60 @@ const s = StyleSheet.create({
     borderBottomColor: c.border,
   },
   about: { paddingVertical: 16 },
+  settingsTitle: { marginTop: 12, marginBottom: 24 },
+  accountRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
+  },
+  // Lines the pencil itself up with the right edge of the row.
+  accountEdit: { marginRight: -13 },
+  // On web this keeps the menu inside the phone-sized column.
+  menuRoot: {
+    flex: 1,
+    width: "100%",
+    maxWidth: Platform.OS === "web" ? MOBILE_PREVIEW_WIDTH : undefined,
+    alignSelf: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  menuPanel: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    right: 0,
+    backgroundColor: c.white,
+    paddingHorizontal: 8,
+  },
+  // Every item has a border, so the icons line up with the outlined one.
+  menuItem: {
+    minHeight: 52,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  menuItemDanger: { borderColor: c.packed },
+  menuItemText: {
+    flexShrink: 1,
+    fontFamily: f.semibold,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  confirmBox: {
+    marginHorizontal: 24,
+    padding: 24,
+    borderRadius: 18,
+    backgroundColor: c.white,
+    gap: 8,
+  },
+  confirmActions: { flexDirection: "row", gap: 12, marginTop: 12 },
   // Eye icon inside the right edge of a password box (same as Registration.tsx).
   fieldWithEye: { paddingRight: 52 },
   eye: {

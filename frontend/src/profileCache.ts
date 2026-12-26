@@ -2,6 +2,8 @@ import { request } from "./api";
 import type { Report } from "./data";
 
 type ReportHistory = { reports: Report[]; total: number };
+// The server censors the email before sending it.
+type AccountDetails = { username: string; email: string };
 
 export const emptySnapshot = { data: undefined, failed: false };
 export const subscribeToNothing = () => () => {};
@@ -53,6 +55,10 @@ export function createProfileCache(token: string) {
       const { role } = await request("/auth/role/", {}, token);
       return role ?? null;
     }, 60_000),
+    details: createProfileResource<AccountDetails>(
+      () => request("/auth/account/", {}, token),
+      60_000,
+    ),
     history: createProfileResource<ReportHistory>(
       () => request("/reports/mine/?include_total=1", {}, token),
       30_000,
