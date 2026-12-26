@@ -2163,9 +2163,6 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
         If there are any issues or concerns, you can contact
         {" "}whatspoppin902@gmail.com
       </Copy>
-      {store.account && <Copy style={[s.tiny, { textAlign: "center", marginTop: 16 }]}>
-        WhatsPoppin · College Park
-      </Copy>}
     </ScrollView>
     </KeyboardAvoidingView>
   );
