@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { request } from "./api";
 import { Errors, Flow, TopBar, passwordErrors, useAccountSteps } from "./AccountSteps";
-import { formatBirthDate, isAtLeast18, parseBirthDate } from "./signup";
+import { formatBirthDate, isAtLeast18, parseBirthDate, usernameError } from "./signup";
 
 // The account is only created once the email is confirmed.
 const FLOW: Flow = {
@@ -26,10 +26,8 @@ export default function Registration({
 
   const createAccount = () => {
     const e: Errors = {};
-    if (!form.username.trim()) e.username = ["Choose a username."];
-    else if (/[^\p{L}\p{N}_]/u.test(form.username)) {
-      e.username = ["Use only letters, numbers, and underscores."];
-    }
+    const badUsername = usernameError(form.username);
+    if (badUsername) e.username = [badUsername];
     const dob = parseBirthDate(form.date_of_birth);
     if (!dob) e.date_of_birth = ["Enter a real date in MM/DD/YYYY format. It can’t be in the future."];
     else if (!isAtLeast18(dob)) e.date_of_birth = ["You must be at least 18 to create an account."];

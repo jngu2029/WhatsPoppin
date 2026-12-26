@@ -1,6 +1,7 @@
 import Registration from "./src/Registration";
 import AccountRecovery from "./src/AccountRecovery";
 import type { TopBar } from "./src/AccountSteps";
+import { ChangeEmailForm, ChangePasswordForm, ChangeUsernameForm, DeleteAccountForm } from "./src/AccountChanges";
 import React, {
   createContext,
   useCallback,
@@ -219,7 +220,13 @@ type Routes = {
   VenueEditor: { id?: number } | undefined;
   Privacy: undefined;
   AccountSettings: undefined;
+  ChangeUsername: undefined;
+  ChangeEmail: undefined;
+  ChangePassword: undefined;
+  DeleteAccount: undefined;
 };
+// These pages have a back arrow, but their title only moves to the top bar on scroll.
+const SETTINGS_PAGES = ["Privacy", "AccountSettings", "ChangeUsername", "ChangeEmail", "ChangePassword", "DeleteAccount"];
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createBottomTabNavigator();
 const LOGO = require("./assets/logo.png");
@@ -581,9 +588,7 @@ function Brand({
               ? "Edit Venue"
               : "New Venue"
             : tabBar?.title ?? null;
-  // These pages have a back arrow, but their title only moves up here on scroll.
-  const showBack =
-    !!pageTitle || route?.name === "Privacy" || route?.name === "AccountSettings";
+  const showBack = !!pageTitle || SETTINGS_PAGES.includes(route?.name ?? "");
   return (
     <View style={[s.brandOuter, { paddingTop: top }]}>
       {/* Equal-width sides keep the text centered, lined up with page titles. */}
@@ -2183,10 +2188,9 @@ function PrivacyScreen(): React.JSX.Element {
     </ScrollView>
   );
 }
-function AccountSettingsScreen(): React.JSX.Element {
-  const { account, profileCache, toast } = useStore();
-  const title = "Account Settings";
-  const { scrollProps, onTitleLayout } = useScrollTitle(title);
+// The signed-in account's details, reloaded when the page opens.
+function useAccountDetails() {
+  const { profileCache } = useStore();
   const details = profileCache?.details;
   const { data, failed } = useSyncExternalStore(
     details?.subscribe ?? subscribeToNothing,
@@ -2198,9 +2202,122 @@ function AccountSettingsScreen(): React.JSX.Element {
       void details?.refresh();
     }, [details]),
   );
-  // The pencils and buttons below don't do anything yet.
-  const comingSoon = () => toast("Coming soon");
-  const row = (label: string, value: string) => (
+  return { email: data?.email ?? (failed ? "Couldn’t load your email" : "Loading…") };
+}
+// Account Settings and the pages opened from it: a scrolling title, then the
+// page, or a message when nobody is signed in.
+function AccountPage({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const { account } = useStore();
+  const { scrollProps, onTitleLayout } = useScrollTitle(title);
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={keyboardAvoidBehavior}>
+      <ScrollView
+        {...keyboardScrollProps}
+        {...scrollProps}
+        style={s.screen}
+        contentContainerStyle={[s.page, { maxWidth: 760 }]}
+      >
+        <View onLayout={onTitleLayout} style={s.settingsTitle}>
+          <Copy accessibilityRole="header" style={s.title}>{title}</Copy>
+        </View>
+        {account ? (
+          children
+        ) : (
+          <Empty
+            icon={UserRound}
+            title="You’re signed out"
+            detail="Sign in from the You tab to see your account settings."
+          />
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+// The server can't change or delete accounts yet, so the forms end here.
+function useNotReady() {
+  const { toast } = useStore();
+  return () => toast("This isn’t available yet. Nothing was changed.");
+}
+function ChangeUsernameScreen(): React.JSX.Element {
+  const { account } = useStore();
+  return (
+    <AccountPage title="Change Username">
+      <ChangeUsernameForm username={account?.username ?? ""} notReady={useNotReady()} />
+    </AccountPage>
+  );
+}
+function ChangeEmailScreen(): React.JSX.Element {
+  return (
+    <AccountPage title="Change Email">
+      <ChangeEmailForm notReady={useNotReady()} />
+    </AccountPage>
+  );
+}
+function ChangePasswordScreen(): React.JSX.Element {
+  return (
+    <AccountPage title="Change Password">
+      <ChangePasswordForm notReady={useNotReady()} />
+    </AccountPage>
+  );
+}
+function DeleteAccountScreen(): React.JSX.Element {
+  const { isStaff } = useStore();
+  const [confirming, setConfirming] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const notReady = useNotReady();
+  const close = () => setConfirming(false);
+  return (
+    <AccountPage title="Delete Account">
+      <DeleteAccountForm staff={isStaff} onDelete={() => setConfirming(true)} />
+      <Modal
+        visible={confirming}
+        transparent
+        animationType={reducedMotion ? "none" : "fade"}
+        onRequestClose={close}
+      >
+        <Pressable
+          accessibilityLabel="Cancel"
+          accessibilityRole="button"
+          onPress={close}
+          style={s.scrim}
+        />
+        <View pointerEvents="box-none" style={s.menuRoot}>
+          <View accessibilityViewIsModal role="dialog" aria-label="Delete your account?" style={s.confirmBox}>
+            <Copy accessibilityRole="header" style={[s.sectionTitle, { textAlign: "center" }]}>
+              Delete your account?
+            </Copy>
+            <Copy style={[s.meta, { textAlign: "center" }]}>This can’t be undone.</Copy>
+            <View style={s.confirmActions}>
+              <Button outline style={{ flex: 1 }} onPress={close}>Cancel</Button>
+              <Button
+                outline
+                danger
+                style={{ flex: 1 }}
+                onPress={() => {
+                  close();
+                  notReady();
+                }}
+              >
+                Delete
+              </Button>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </AccountPage>
+  );
+}
+function AccountSettingsScreen(): React.JSX.Element {
+  const { account } = useStore();
+  const { email } = useAccountDetails();
+  const navigation = useNavigation<any>();
+  const row = (label: string, value: string, page: keyof Routes) => (
     <View style={s.accountRow}>
       <View style={{ flex: 1 }}>
         <Copy style={s.meta}>{label}</Copy>
@@ -2209,7 +2326,7 @@ function AccountSettingsScreen(): React.JSX.Element {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Change ${label.toLowerCase()}`}
-        onPress={comingSoon}
+        onPress={() => navigation.navigate(page)}
         style={({ pressed }) => [s.iconButton, s.accountEdit, pressed && s.pressed]}
       >
         <Pencil size={18} color={c.accent} />
@@ -2217,36 +2334,16 @@ function AccountSettingsScreen(): React.JSX.Element {
     </View>
   );
   return (
-    <ScrollView
-      {...scrollProps}
-      style={s.screen}
-      contentContainerStyle={[s.page, { maxWidth: 760 }]}
-    >
-      <View onLayout={onTitleLayout} style={s.settingsTitle}>
-        <Copy accessibilityRole="header" style={s.title}>{title}</Copy>
+    <AccountPage title="Account Settings">
+      {row("Username", account?.username ?? "", "ChangeUsername")}
+      {row("Email", email, "ChangeEmail")}
+      <View style={{ gap: 12, marginTop: 28 }}>
+        <Button outline onPress={() => navigation.navigate("ChangePassword")}>Change password</Button>
+        <Button outline danger onPress={() => navigation.navigate("DeleteAccount")}>
+          Delete account
+        </Button>
       </View>
-      {account ? (
-        <>
-          {row("Username", account.username)}
-          {row(
-            "Email",
-            data?.email ?? (failed ? "Couldn’t load your email" : "Loading…"),
-          )}
-          <View style={{ gap: 12, marginTop: 28 }}>
-            <Button outline onPress={comingSoon}>Change password</Button>
-            <Button outline danger onPress={comingSoon}>
-              Deactivate or delete account
-            </Button>
-          </View>
-        </>
-      ) : (
-        <Empty
-          icon={UserRound}
-          title="You’re signed out"
-          detail="Sign in from the You tab to see your account settings."
-        />
-      )}
-    </ScrollView>
+    </AccountPage>
   );
 }
 // Slides in from the right over a dimmed app. Signing out asks first, in the
@@ -3157,6 +3254,10 @@ function AppContent(): React.JSX.Element {
                 ManageVenues: "manage-venues",
                 Privacy: "privacy",
                 AccountSettings: "account-settings",
+                ChangeUsername: "account-settings/username",
+                ChangeEmail: "account-settings/email",
+                ChangePassword: "account-settings/password",
+                DeleteAccount: "account-settings/delete",
                 VenueEditor: {
                   path: "edit-venue/:id?",
                   parse: { id: Number },
@@ -3180,6 +3281,10 @@ function AppContent(): React.JSX.Element {
             <Stack.Screen name="VenueEditor" component={VenueEditorScreen} />
             <Stack.Screen name="Privacy" component={PrivacyScreen} />
             <Stack.Screen name="AccountSettings" component={AccountSettingsScreen} />
+            <Stack.Screen name="ChangeUsername" component={ChangeUsernameScreen} />
+            <Stack.Screen name="ChangeEmail" component={ChangeEmailScreen} />
+            <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
+            <Stack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
           </Stack.Navigator>
         </NavigationContainer>
       </View>

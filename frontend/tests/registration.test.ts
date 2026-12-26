@@ -18,7 +18,7 @@ test("rapid submissions send one request, and failure releases the form", async 
   await submit();
   assert.equal(calls, 2);
 });
-import { emailError, isAtLeast18, parseBirthDate, passwordError, resendLabel } from "../src/signup";
+import { emailError, isAtLeast18, parseBirthDate, passwordError, resendLabel, usernameError } from "../src/signup";
 test("emails must look like real addresses", () => {
   assert.equal(emailError("Person@Example.com"), null);
   for (const bad of ["person", "person@", "@example.com", "person@example", "a b@example.com", " person@example.com", "person@example.com "])
@@ -42,4 +42,10 @@ test("the resend button counts down, then shows the 30 minute wait", () => {
   assert.equal(resendLabel({ availableAt: now + 42_000, left: 2 }, now), "Resend code in 0:42");
   assert.equal(resendLabel({ availableAt: now + 30 * 60_000, left: 0 }, now), "Too many codes sent. Try again in 30:00");
   assert.equal(resendLabel({ availableAt: now - 1, left: 0 }, now), "Resend code");
+});
+
+test("usernames allow only letters, numbers, and underscores", () => {
+  assert.equal(usernameError("New_name1"), null);
+  assert.equal(usernameError("  "), "Choose a username.");
+  for (const bad of ["two words", "dash-ed", "a@b"]) assert.match(usernameError(bad)!, /Use only/);
 });

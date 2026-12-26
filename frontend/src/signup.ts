@@ -5,6 +5,11 @@ export function emailError(value: string): string | null {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value) ? null : "Enter a valid email address.";
 }
 
+export function usernameError(value: string): string | null {
+  if (!value.trim()) return "Choose a username.";
+  return /[^\p{L}\p{N}_]/u.test(value) ? "Use only letters, numbers, and underscores." : null;
+}
+
 export function passwordError(value: string): string | null {
   if (/\s/u.test(value)) return "Passwords cannot contain spaces.";
   return value.length >= 10 && /[A-Z]/.test(value) && /[0-9]/.test(value)
