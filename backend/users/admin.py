@@ -50,15 +50,12 @@ class UserAdmin(DjangoUserAdmin):
 
 @admin.register(VerificationCode)
 class VerificationCodeAdmin(admin.ModelAdmin):
-    list_display = ("destination", "last_sent_at", "resends", "locked_until")
+    list_display = ("destination", "channel", "last_sent_at", "resends", "locked_until")
     list_display_links = None
     search_fields = ("=destination",)
     fields = list_display
     readonly_fields = fields
     actions = ("reset_resend_cooldown",)
-
-    def get_queryset(self, request):
-        return super().get_queryset(request).filter(channel=VerificationCode.EMAIL)
 
     def has_view_permission(self, request, obj=None):
         return request.user.is_superuser
@@ -76,7 +73,7 @@ class VerificationCodeAdmin(admin.ModelAdmin):
     def reset_resend_cooldown(self, request, queryset):
         if not request.user.is_superuser:
             raise PermissionDenied
-        count = queryset.filter(channel=VerificationCode.EMAIL).update(
+        count = queryset.update(
             locked_until=None,
             resends=0,
             last_sent_at=timezone.now() - LOCKOUT,

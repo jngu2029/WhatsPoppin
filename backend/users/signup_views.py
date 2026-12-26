@@ -5,121 +5,69 @@ Each step after the first sends the signup_token returned by the first step.
     POST /api/auth/signup/email/         {signup_token?, email}  -> sends a code
     POST /api/auth/signup/email/resend/  {signup_token}          -> sends a new code
     POST /api/auth/signup/email/verify/  {signup_token, code}    -> confirms it
+    POST /api/auth/register/             {signup_token, ...}     -> creates the account
 """
 
-import secrets
-
-from django.core.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from django.db import IntegrityError, transaction
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle
-from rest_framework.views import APIView
 
-from . import messaging, verification
+from . import email_steps, messaging
 from .models import SignupSession, User, VerificationCode
-
-EMAIL = VerificationCode.EMAIL
-
-
-def find_session(token):
-    """The unexpired sign-up session for this token, or None."""
-    if not token or not isinstance(token, str):
-        return None
-    session = SignupSession.objects.filter(token=token).first()
-    if session is None or session.is_expired():
-        return None
-    return session
+from .serializers import RegistrationSerializer
 
 
-def expired_response():
-    return Response(
-        {"non_field_errors": ["Your sign-up has expired. Start again with your email."], "restart": True},
-        status=400,
-    )
-
-
-def limited_response(error):
-    return Response(
-        {
-            "detail": "Please wait before requesting another code.",
-            "resend_available_at": error.available_at.isoformat(),
-            "resends_left": 0,
-        },
-        status=429,
-    )
-
-
-class SignupStep(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-    throttle_classes = [ScopedRateThrottle]
+class SignupStep(email_steps.EmailStep):
     throttle_scope = "signup"
+    session_model = SignupSession
+    token_name = "signup_token"
+    channel = VerificationCode.EMAIL
+    expired_message = "Your sign-up has expired. Start again with your email."
 
-    def send(self, session):
-        """Email a code to the session's address. Returns the response."""
-        email = session.email
-        try:
-            record = verification.issue_code(
-                EMAIL, email, lambda code: messaging.send_code_email(email, code)
-            )
-        except verification.SendLimited as error:
-            return limited_response(error)
-        except messaging.MessagingUnavailable as error:
-            return Response({"detail": str(error)}, status=503)
-        return Response({"signup_token": session.token, "email": email, **verification.status(record)})
+    def send_email(self, email, code):
+        messaging.send_code_email(email, code)
 
 
-class SignupStart(SignupStep):
-    """Check the email, then send it a code. Starts the sign-up if there isn't one yet."""
-
-    def post(self, request):
-        session = find_session(request.data.get("signup_token"))
-        try:
-            email = verification.normalize_email(request.data.get("email"))
-        except ValidationError:
-            return Response({"email": ["Enter a valid email address."]}, status=400)
+class SignupStart(SignupStep, email_steps.Start):
+    def reject_email(self, email):
         if User.objects.filter(email__iexact=email).exists():
             return Response({"email": ["This email address is already linked to an account. Try signing in."]}, status=400)
-
-        if session is None:
-            session = SignupSession.objects.create(token=secrets.token_urlsafe(32))
-        if session.email != email:
-            session.email, session.email_verified = email, False
-            session.save()
-
-        # Already confirmed on this sign-up (the person went back a step): no new code needed.
-        if session.email_verified:
-            return Response({"signup_token": session.token, "email": email, "verified": True})
-        # Going back and forward with the same email shouldn't burn a resend.
-        record = verification.pending_code(EMAIL, email)
-        if record is not None:
-            return Response({"signup_token": session.token, "email": email, **verification.status(record)})
-        return self.send(session)
+        return None
 
 
-class SignupResend(SignupStep):
-    def post(self, request):
-        session = find_session(request.data.get("signup_token"))
-        if session is None:
-            return expired_response()
-        if not session.email:
-            return Response({"non_field_errors": ["Enter your email first."]}, status=400)
-        return self.send(session)
+class SignupResend(SignupStep, email_steps.Resend):
+    pass
 
 
-class SignupVerify(SignupStep):
+class SignupVerify(SignupStep, email_steps.Verify):
     throttle_scope = "signup_verify"
 
+
+class Register(SignupStep):
+    throttle_scope = "register"
+
     def post(self, request):
-        session = find_session(request.data.get("signup_token"))
+        """Create the account from a sign-up session whose email is confirmed."""
+        session = self.find_session()
         if session is None:
-            return expired_response()
-        if not session.email:
-            return Response({"non_field_errors": ["Enter your email first."]}, status=400)
+            return self.expired_response()
+        if not session.email_verified:
+            return Response({"non_field_errors": ["Confirm your email first."]}, status=400)
+
+        serializer = RegistrationSerializer(data=request.data, context={"session": session})
+        serializer.is_valid(raise_exception=True)
         try:
-            verification.check_code(EMAIL, session.email, request.data.get("code"))
-        except verification.CodeRejected as error:
-            return Response({"code": [str(error)]}, status=400)
-        session.email_verified = True
-        session.save(update_fields=["email_verified"])
-        return Response({"verified": True, "email": session.email})
+            with transaction.atomic():
+                # Someone may have used this email since it was confirmed.
+                if User.objects.select_for_update().filter(email__iexact=session.email).exists():
+                    return Response({"non_field_errors": ["This email address is already linked to an account."], "restart": True}, status=400)
+                user = serializer.save()
+                SignupSession.objects.filter(pk=session.pk).delete()
+        except IntegrityError:
+            # Two requests raced: the other one created the account (or took the username) first.
+            if User.objects.filter(email__iexact=session.email).exists():
+                return Response({"non_field_errors": ["This email address is already linked to an account."], "restart": True}, status=400)
+            if User.objects.filter(username__iexact=serializer.validated_data["username"]).exists():
+                return Response({"username": ["This username is unavailable."]}, status=400)
+            raise
+        # The app sends people to the sign-in page next, so no token is issued here.
+        return Response({"username": user.username}, status=201)

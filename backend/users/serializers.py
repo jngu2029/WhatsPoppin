@@ -7,14 +7,52 @@ from .models import User
 from .sign_in_limit import start_attempt
 
 
-class RegistrationSerializer(serializers.ModelSerializer):
+class PasswordFields(serializers.Serializer):
+    """A new password typed twice, with the same rules everywhere one is chosen."""
+
+    password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
+    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
+
+    def validate_password(self, value):
+        if re.search(r"\s", value):
+            raise serializers.ValidationError("Passwords cannot contain spaces.")
+        return value
+
+    def password_errors(self, attrs, user):
+        errors = {}
+        password = attrs["password"]
+        if len(password) < 10 or not re.search(r"[A-Z]", password) or not re.search(r"[0-9]", password):
+            errors["password"] = ["Use at least 10 characters, one uppercase letter, and one number."]
+        if password != attrs["confirm_password"]:
+            errors["confirm_password"] = ["Passwords do not match."]
+        try:
+            validate_password(password, user)
+        except DjangoValidationError as exc:
+            errors.setdefault("password", []).extend(exc.messages)
+        return errors
+
+
+class NewPasswordSerializer(PasswordFields):
+    """The last account recovery step, for context["user"]."""
+
+    def validate(self, attrs):
+        user = self.context["user"]
+        # Only what sign-up checks against (username and email), plus what the
+        # used-before rule needs.
+        errors = self.password_errors(attrs, User(
+            pk=user.pk, password=user.password, username=user.username, email=user.email,
+        ))
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+
+class RegistrationSerializer(PasswordFields, serializers.ModelSerializer):
     """
     The last sign-up step. The email is not sent here: it comes from the
     sign-up session (context["session"]), where it was confirmed with a code.
     """
 
-    password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
-    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
     signup_token = serializers.CharField(write_only=True, max_length=64)
 
     class Meta:
@@ -46,11 +84,6 @@ class RegistrationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("This username is unavailable.")
         return value
 
-    def validate_password(self, value):
-        if re.search(r"\s", value):
-            raise serializers.ValidationError("Passwords cannot contain spaces.")
-        return value
-
     def validate_date_of_birth(self, value):
         today = timezone.localdate()
         if value > today:
@@ -61,19 +94,12 @@ class RegistrationSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        errors = {}
         unknown = set(self.initial_data) - set(self.fields)
         if unknown:
             raise serializers.ValidationError({"non_field_errors": ["Unexpected account fields."]})
-        password = attrs["password"]
-        if len(password) < 10 or not re.search(r"[A-Z]", password) or not re.search(r"[0-9]", password):
-            errors["password"] = ["Use at least 10 characters, one uppercase letter, and one number."]
-        if password != attrs["confirm_password"]:
-            errors["confirm_password"] = ["Passwords do not match."]
-        try:
-            validate_password(password, User(username=attrs["username"], email=self.context["session"].email))
-        except DjangoValidationError as exc:
-            errors.setdefault("password", []).extend(exc.messages)
+        errors = self.password_errors(
+            attrs, User(username=attrs["username"], email=self.context["session"].email)
+        )
         if errors:
             raise serializers.ValidationError(errors)
         return attrs

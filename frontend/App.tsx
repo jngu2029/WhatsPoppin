@@ -1,4 +1,6 @@
-import Registration, { type TopBar } from "./src/Registration";
+import Registration from "./src/Registration";
+import AccountRecovery from "./src/AccountRecovery";
+import type { TopBar } from "./src/AccountSteps";
 import React, {
   createContext,
   useCallback,
@@ -1811,6 +1813,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [register, setRegister] = useState(false);
+  const [recover, setRecover] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [about, setAbout] = useState(false);
@@ -1867,6 +1870,7 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
   useEffect(() => {
     if (!auth) return;
     setRegister(auth === "register");
+    setRecover(false);
     nav.setParams({ auth: undefined });
   }, [auth, nav]);
   if (register)
@@ -1881,6 +1885,25 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
           store.toast("Account created. Sign in to continue.");
         }}
         back={() => setRegister(false)}
+        setTopBar={store.setTopBar}
+      />
+    );
+  if (recover)
+    return (
+      <AccountRecovery
+        complete={(email) => {
+          // Back to the sign-in page with the account's email filled in.
+          setRecover(false);
+          setUsername(email);
+          setPassword("");
+          setError("");
+          store.toast("Password changed. Sign in with your new password.");
+        }}
+        back={() => setRecover(false)}
+        createAccount={() => {
+          setRecover(false);
+          setRegister(true);
+        }}
         setTopBar={store.setTopBar}
       />
     );
@@ -1964,6 +1987,14 @@ function Profile({ route }: { route: { params?: { auth?: "signIn" | "register" }
                 {showPassword ? <EyeOff size={20} color={c.accent} /> : <Eye size={20} color={c.accent} />}
               </Pressable>
             </View>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => setRecover(true)}
+              style={({ pressed }) => [s.forgotPassword, pressed && s.pressed]}
+            >
+              <Copy style={{ fontFamily: f.semibold, color: c.accent }}>Forgot your password?</Copy>
+            </Pressable>
             {error ? (
               <Copy accessibilityRole="alert" style={{ color: c.packed }}>
                 {error}
@@ -3580,6 +3611,7 @@ const s = StyleSheet.create({
     paddingTop: 16,
     gap: 16,
   },
+  forgotPassword: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
   guestFooter: {
     width: "100%",
     maxWidth: 420,

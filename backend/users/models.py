@@ -1,6 +1,7 @@
+from django.contrib.auth.hashers import is_password_usable
 from django.contrib.auth.models import AbstractUser, UserManager as DjangoUserManager
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -51,7 +52,21 @@ class User(AbstractUser):
     def save(self, *args, **kwargs):
         if self.email:
             self.email = self.__class__.objects.normalize_email(self.email).lower()
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            self._remember_old_password(kwargs.get("update_fields"))
+            super().save(*args, **kwargs)
+
+    def _remember_old_password(self, update_fields):
+        """Keep the hash this save is about to replace, so it can't be reused later."""
+        # Django also saves a new hash of the same password now and then. That
+        # leaves _password empty and isn't a password change.
+        changed = self._password is not None or not self.has_usable_password()
+        saved = update_fields is None or "password" in update_fields
+        if self._state.adding or not changed or not saved:
+            return
+        old = User.objects.filter(pk=self.pk).values_list("password", flat=True).first()
+        if old and old != self.password and is_password_usable(old):
+            OldPassword.objects.create(user=self, password_hash=old)
 
     @property
     def role_label(self):
@@ -65,6 +80,14 @@ class User(AbstractUser):
         return f"{self.username} ({self.email})"
 
 
+class OldPassword(models.Model):
+    """The hash of a password an account used before. See password_history.py."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="old_passwords")
+    password_hash = models.CharField(max_length=128)
+    replaced_at = models.DateTimeField(auto_now_add=True)
+
+
 class FailedSignIn(models.Model):
     """One wrong password, kept only while it counts toward the sign-in limit."""
 
@@ -73,12 +96,12 @@ class FailedSignIn(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
 
-class SignupSession(models.Model):
+class EmailSession(models.Model):
     """
-    One person's progress through the sign-up steps.
+    One person's progress through steps that start by confirming an email.
 
-    The app holds the random token and sends it with each step. An account can
-    only be created once the email on this session has been confirmed with a code.
+    The app holds the random token and sends it with each step. The last step
+    only works once the email on this session has been confirmed with a code.
     """
 
     LIFETIME = timezone.timedelta(hours=1)
@@ -88,23 +111,38 @@ class SignupSession(models.Model):
     email_verified = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        abstract = True
+
     def is_expired(self):
         return timezone.now() - self.created_at > self.LIFETIME
 
+
+class SignupSession(EmailSession):
+    """Progress through sign-up."""
+
     def __str__(self):
         return f"Sign-up for {self.email or 'no email yet'}"
+
+
+class RecoverySession(EmailSession):
+    """Progress through account recovery. Separate, so neither token works for the other."""
+
+    def __str__(self):
+        return f"Recovery for {self.email or 'no email yet'}"
 
 
 class VerificationCode(models.Model):
     """
     The current code for one email address, plus its send limits.
 
-    There is one row per email, so the resend limits apply to the email
-    itself, not to a sign-up session that could be restarted.
+    There is one row per email and channel (sign-up or recovery), so the resend
+    limits apply to the email itself, not to a session that could be restarted.
     """
 
     EMAIL = "email"
-    CHANNELS = [(EMAIL, "Email")]
+    RECOVERY = "reset"
+    CHANNELS = [(EMAIL, "Sign-up"), (RECOVERY, "Account recovery")]
 
     channel = models.CharField(max_length=5, choices=CHANNELS)
     destination = models.CharField(max_length=254)

@@ -13,6 +13,15 @@ MAX_FAILURES = 10
 WINDOW = timedelta(minutes=15)
 
 
+def _key(subject):
+    return salted_hmac("users.sign_in_limit", subject, algorithm="sha256").hexdigest()
+
+
+def clear_failures(account):
+    """End any pause on this account, after its password is reset."""
+    FailedSignIn.objects.filter(key=_key(f"user:{account.pk}")).delete()
+
+
 def start_attempt(account, login):
     """
     Record a sign-in attempt before the password is checked, or raise Throttled.
@@ -22,8 +31,7 @@ def start_attempt(account, login):
     """
     # Username and email share one count. An unknown login is counted the same
     # way, so the pause doesn't reveal which accounts exist.
-    subject = f"user:{account.pk}" if account else f"login:{login.lower()}"
-    key = salted_hmac("users.sign_in_limit", subject, algorithm="sha256").hexdigest()
+    key = _key(f"user:{account.pk}" if account else f"login:{login.lower()}")
     now = timezone.now()
     FailedSignIn.objects.filter(created_at__lte=now - WINDOW).delete()
     attempt = FailedSignIn.objects.create(key=key)

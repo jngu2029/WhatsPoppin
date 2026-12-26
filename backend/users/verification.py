@@ -1,6 +1,6 @@
-"""Verification codes for sign-up: issuing, rate limiting, and checking them.
+"""Verification codes for sign-up and account recovery: issuing, rate limiting, and checking them.
 
-Limits for each email address:
+Limits for each email address, counted separately for sign-up and recovery:
 * a code is valid for CODE_LIFETIME and allows MAX_ATTEMPTS wrong guesses;
 * a new code can be sent at most once per RESEND_COOLDOWN;
 * after MAX_RESENDS resends, the next one waits LOCKOUT.

@@ -126,6 +126,9 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
     },
+    {
+        "NAME": "users.password_history.NotUsedBeforeValidator",
+    },
 ]
 
 LANGUAGE_CODE = "en-us"
@@ -171,10 +174,14 @@ REST_FRAMEWORK = {
         "register": "50/hour",
         "signup": "100/hour",
         "signup_verify": "200/hour",
+        # Account recovery: the same limits as sign-up, counted separately.
+        "recovery": "100/hour",
+        "recovery_verify": "200/hour",
+        "recovery_password": "50/hour",
     },
 }
 
-# Sign-up verification codes.
+# Verification codes and account notices.
 # Email: SMTP when EMAIL_HOST is set, otherwise printed to the console.
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))

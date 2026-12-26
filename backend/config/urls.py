@@ -5,8 +5,9 @@ from django.urls import path
 from venues.views import VenueAddressCheck, VenueDetail, VenueList, VenueSubmissionStatus
 from reports.views import ReportCreate, MyReports
 from favorites.views import FavoriteList, FavoriteDetail
-from users.views import AccountRole, SignIn, SignOut, Register
-from users.signup_views import SignupResend, SignupStart, SignupVerify
+from users.views import AccountRole, SignIn, SignOut
+from users.recovery_views import RecoveryPassword, RecoveryResend, RecoveryStart, RecoveryVerify
+from users.signup_views import Register, SignupResend, SignupStart, SignupVerify
 
 signup_steps = [
     path("api/auth/signup/email/", SignupStart.as_view()),
@@ -14,7 +15,14 @@ signup_steps = [
     path("api/auth/signup/email/verify/", SignupVerify.as_view()),
 ]
 
-urlpatterns = signup_steps + [
+recovery_steps = [
+    path("api/auth/recovery/email/", RecoveryStart.as_view()),
+    path("api/auth/recovery/email/resend/", RecoveryResend.as_view()),
+    path("api/auth/recovery/email/verify/", RecoveryVerify.as_view()),
+    path("api/auth/recovery/password/", RecoveryPassword.as_view()),
+]
+
+urlpatterns = signup_steps + recovery_steps + [
     path("api/auth/register/", Register.as_view()),
     path("admin/", admin.site.urls),
     path("api/venues/", VenueList.as_view()),
